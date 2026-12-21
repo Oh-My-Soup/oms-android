@@ -884,7 +884,7 @@ internal class SessionReducer(
         startRun(command.take(MAX_RUN_LABEL), refreshesModels = name in MODEL_COMMANDS) { GuestFrames.command(it, command) }
     }
 
-    /** [runCommand] on subagent [agentId] (`command.agentId`, spec 5.2a); the host takes only `/btw` so. */
+    /** [runCommand] on subagent [agentId] (`command.agentId`, spec 5.2a): `/btw`, plus `/model`, `/switch` and `/effort` on newer hosts. */
     fun runAgentCommand(agentId: String, text: String) {
         val command = text.trim()
         if (!canControl || agentId.isBlank() || !command.startsWith("/") || command.length < 2) return

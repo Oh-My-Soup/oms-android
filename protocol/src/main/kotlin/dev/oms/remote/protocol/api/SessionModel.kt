@@ -394,8 +394,9 @@ interface RemoteActions {
     fun watchAgent(agentId: String?) {}
 
     /**
-     * Run a slash command on subagent [agentId] instead of the main session. The host accepts only
-     * `/btw <question>` this way; the answer arrives as a [CommandRun] like any other command.
+     * Run a slash command on subagent [agentId] instead of the main session. Hosts take `/btw` this way;
+     * newer oh-my-soup hosts also take `/model`, `/switch` and `/effort` for that agent alone. The answer
+     * arrives as a [CommandRun] like any other command.
      */
     fun runAgentCommand(agentId: String, text: String) {}
 }

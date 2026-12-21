@@ -126,7 +126,8 @@ internal object GuestFrames {
 
     /**
      * Run a host command; [text] starts with `/`. Answered by `command-output`* and one `command-end`.
-     * [agentId] asks that subagent instead of the main session (the host accepts only `/btw` so).
+     * [agentId] asks that subagent instead of the main session: `/btw`, and on hosts with per-agent
+     * model commands also `/model`, `/switch` and `/effort`.
      */
     fun command(reqId: Long, text: String, agentId: String? = null): JsonObject = buildJsonObject {
         put("t", "command")
