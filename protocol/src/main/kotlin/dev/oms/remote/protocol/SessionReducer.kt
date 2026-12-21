@@ -11,6 +11,7 @@ import dev.oms.remote.protocol.api.CommandRunStatus
 import dev.oms.remote.protocol.api.CompletionItem
 import dev.oms.remote.protocol.api.ConnectionStatus
 import dev.oms.remote.protocol.api.HostControls
+import dev.oms.remote.protocol.api.HostText
 import dev.oms.remote.protocol.api.ModelCatalog
 import dev.oms.remote.protocol.api.ModelInfo
 import dev.oms.remote.protocol.api.PendingRequest
@@ -600,20 +601,25 @@ internal class SessionReducer(
             }
             "agent_start" -> setWorking(true)
             "agent_end" -> setWorking(false)
-            "notice" -> toast(level(event.str("level")), event.str("message") ?: return)
-            "auto_retry_start" -> toast(
-                ToastLevel.Warning,
-                "retry ${event.long("attempt") ?: "?"}/${event.long("maxAttempts") ?: "?"}: ${event.str("errorMessage").orEmpty()}",
-            )
+            "notice" -> {
+                val level = level(event.str("level"))
+                val message = event.str("message") ?: return
+                toast(level, if (level == ToastLevel.Error) HostText.errorSummary(message) else message)
+            }
+            "auto_retry_start" -> {
+                val attempt = "retry ${event.long("attempt") ?: "?"}/${event.long("maxAttempts") ?: "?"}"
+                val error = event.str("errorMessage")?.let(HostText::errorSummary)?.takeIf(String::isNotEmpty)
+                toast(ToastLevel.Warning, if (error == null) attempt else "$attempt: $error")
+            }
             "auto_retry_end" -> if (event.bool("success") != true) {
-                toast(ToastLevel.Error, event.str("finalError") ?: "retry failed")
+                toast(ToastLevel.Error, event.str("finalError")?.let(HostText::errorSummary)?.takeIf(String::isNotEmpty) ?: "retry failed")
             }
             "auto_compaction_start" -> toast(ToastLevel.Info, "compacting context (${event.str("reason") ?: "auto"})")
             "auto_compaction_end" -> if (event.bool("skipped") != true) {
                 val error = event.str("errorMessage")
                 when {
                     event.bool("aborted") == true -> toast(ToastLevel.Warning, "compaction aborted")
-                    error != null -> toast(ToastLevel.Error, "compaction failed: $error")
+                    error != null -> toast(ToastLevel.Error, "compaction failed: ${HostText.errorSummary(error)}")
                     else -> toast(ToastLevel.Info, "context compacted")
                 }
             }
@@ -979,12 +985,13 @@ internal class SessionReducer(
             val block = open.lastBlock
             if (frame.delta && block != null) block.append(frame.text) else open.lastBlock = StringBuilder(frame.text)
         }
+        val text = HostText.glyphs(frame.text)
         updateRun(open.runId) { run ->
             val previous = run.output
             val output = when {
-                previous == null -> frame.text
-                frame.delta -> previous + frame.text
-                else -> previous + "\n\n" + frame.text
+                previous == null -> text
+                frame.delta -> previous + text
+                else -> previous + "\n\n" + text
             }
             run.copy(output = output.take(MAX_RUN_OUTPUT))
         }
@@ -999,7 +1006,7 @@ internal class SessionReducer(
             return
         }
         val open = runReqs.remove(frame.reqId) ?: return
-        val message = frame.message?.takeIf(String::isNotBlank)
+        val message = frame.message?.takeIf(String::isNotBlank)?.let(HostText::glyphs)
         updateRun(open.runId) { run ->
             when (frame.status) {
                 // `prompt`: handed to the agent, so it continues in the transcript.
@@ -1172,8 +1179,9 @@ internal class SessionReducer(
         if (index >= 0) runs[index] = change(runs[index])
     }
 
+    /** Toasts carry host text: its Nerd Fonts icons are drawn as the glyphs oms uses without that font. */
     private fun toast(level: ToastLevel, text: String) {
-        toasts.addLast(Toast(++toastSeq, level, text, clock()))
+        toasts.addLast(Toast(++toastSeq, level, HostText.glyphs(text), clock()))
         while (toasts.size > MAX_TOASTS) toasts.removeFirst()
     }
 

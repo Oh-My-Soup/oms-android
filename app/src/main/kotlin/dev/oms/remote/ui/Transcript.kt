@@ -50,15 +50,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,10 +113,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
@@ -318,7 +326,7 @@ private fun TranscriptRow(item: TranscriptItem, onRewind: ((TranscriptItem.User)
         is TranscriptItem.User -> UserBubble(item, onRewind?.let { rewind -> { rewind(item) } })
         is TranscriptItem.Assistant -> AssistantMessage(item)
         is TranscriptItem.Tool -> ToolCard(item.call)
-        is TranscriptItem.Custom -> CustomRow(item)
+        is TranscriptItem.Custom -> NoticeRow(item)
         is TranscriptItem.Marker -> MarkerRow(item)
     }
 }
@@ -514,7 +522,7 @@ private fun AssistantMessage(item: TranscriptItem.Assistant) {
             }
         }
         val stop = item.stopReason
-        if (stop == "error" || stop == "aborted") StopReasonRow(stop, item.errorMessage)
+        if (stop == "error" || stop == "aborted") StopReasonRow(stop, item.errorMessage, item.errorDetail)
         val last = item.blocks.lastOrNull()
         if (item.streaming && (last == null || last is AssistantBlock.Text)) StreamingCaret()
     }
@@ -772,36 +780,88 @@ private fun ThinkingPreview(text: String) {
 // Status rows
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * "Error" or "Aborted" with the error's human message. When the host's text said more (status,
+ * JSON body, request id), tapping the row shows it in full.
+ */
 @Composable
-private fun StopReasonRow(reason: String, message: String?) {
+private fun StopReasonRow(reason: String, message: String?, detail: String?) {
+    var showDetail by rememberSaveable { mutableStateOf(false) }
     val colors = OmsStyle.colors
     val aborted = reason == "aborted"
     val tint = if (aborted) colors.textMuted else colors.danger
-    Row(verticalAlignment = Alignment.Top) {
-        Box(Modifier.width(StepIconColumn).height(20.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = if (aborted) Icons.Outlined.Cancel else Icons.Outlined.ErrorOutline,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Spacer(Modifier.width(StepTextInset - StepIconColumn))
-        Text(
-            text = if (aborted) "Aborted" else "Error",
-            style = OmsStyle.label,
-            fontWeight = FontWeight.Medium,
-            color = tint,
-            modifier = Modifier.alignByBaseline(),
-        )
-        if (!message.isNullOrBlank()) {
-            Spacer(Modifier.width(8.dp))
+    val rotation by animateFloatAsState(
+        targetValue = if (showDetail) 90f else 0f,
+        animationSpec = spring(1f, Spring.StiffnessMedium),
+        label = "error-chevron",
+    )
+    val chevronTurn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .clip(OmsShapes.sm)
+                .then(
+                    if (detail != null) {
+                        Modifier.clickable(
+                            onClickLabel = if (showDetail) "Hide the full error" else "Show the full error",
+                            role = Role.Button,
+                        ) { showDetail = !showDetail }
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(Modifier.width(StepIconColumn).height(20.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (aborted) Icons.Outlined.Cancel else Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Spacer(Modifier.width(StepTextInset - StepIconColumn))
             Text(
-                text = message,
-                style = OmsStyle.caption,
-                color = colors.textMuted,
-                modifier = Modifier.weight(1f).alignByBaseline(),
+                text = if (aborted) "Aborted" else "Error",
+                style = OmsStyle.label,
+                fontWeight = FontWeight.Medium,
+                color = tint,
+                modifier = Modifier.alignByBaseline(),
             )
+            if (!message.isNullOrBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = message,
+                    style = OmsStyle.caption,
+                    color = colors.textMuted,
+                    modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+                )
+            }
+            if (detail != null) {
+                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textFaint,
+                        modifier = Modifier
+                            .padding(start = 2.dp)
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = rotation * chevronTurn },
+                    )
+                }
+            }
+        }
+        if (detail != null) {
+            AnimatedVisibility(visible = showDetail, enter = ExpandEnter, exit = ExpandExit) {
+                SelectionContainer {
+                    Text(
+                        text = detail,
+                        style = OmsStyle.monoSmall,
+                        color = colors.textFaint,
+                        modifier = Modifier.fillMaxWidth().padding(start = StepTextInset, top = 4.dp, bottom = 4.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -818,19 +878,112 @@ private fun StreamingCaret() {
     )
 }
 
+/** Characters of a notice's text shown when expanded; the rest is counted, not drawn. */
+private const val NoticeMaxLines = 400
+private const val NoticeMaxLineChars = 4_000
+private const val NoticeMaxChars = 40_000
+
+private fun noticeIcon(source: String): ImageVector = when {
+    source == "async-result" -> Icons.Outlined.TaskAlt
+    source == "launch-completion" || source == "async-notify" -> Icons.Outlined.Terminal
+    source == "irc" || source.startsWith("irc:") -> Icons.Outlined.ChatBubbleOutline
+    source == "skill-prompt" -> Icons.Outlined.AutoAwesome
+    source == "advisor" -> Icons.Outlined.Visibility
+    source == "lsp-late-diagnostic" -> Icons.Outlined.ErrorOutline
+    source == "synthetic" -> Icons.Outlined.SmartToy
+    else -> Icons.Outlined.Info
+}
+
+/**
+ * Text oms injected for the model (a system notice or reminder, a background job's report, an
+ * agent's message): one muted line, label then summary, that expands into the whole text on a
+ * timeline like thinking.
+ */
 @Composable
-private fun CustomRow(item: TranscriptItem.Custom) {
+private fun NoticeRow(item: TranscriptItem.Custom) {
+    var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+    val canExpand = item.text.isNotBlank()
     val colors = OmsStyle.colors
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = item.customType,
-            style = OmsStyle.caption,
-            fontWeight = FontWeight.Medium,
-            color = colors.textFaint,
-        )
-        if (item.text.isNotBlank()) {
-            SelectionContainer {
-                Text(item.text, style = OmsStyle.bodySmall, color = colors.textMuted)
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded && canExpand) 90f else 0f,
+        animationSpec = spring(1f, Spring.StiffnessMedium),
+        label = "notice-chevron",
+    )
+    val chevronTurn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val line = remember(item.label, item.summary, colors) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = colors.textMuted)) { append(item.label) }
+            val summary = item.summary
+            if (!summary.isNullOrBlank() && summary != item.label) {
+                withStyle(SpanStyle(color = colors.textFaint)) { append(" · $summary") }
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clip(OmsShapes.sm)
+                .then(
+                    if (canExpand) {
+                        Modifier.clickable(
+                            onClickLabel = if (expanded) "Collapse ${item.label}" else "Expand ${item.label}",
+                            role = Role.Button,
+                        ) { expanded = !expanded }
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(StepIconColumn), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = noticeIcon(item.customType),
+                    contentDescription = null,
+                    tint = colors.textFaint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Spacer(Modifier.width(StepTextInset - StepIconColumn))
+            Text(
+                text = line,
+                style = OmsStyle.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (canExpand) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textFaint,
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = rotation * chevronTurn },
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && canExpand, enter = ExpandEnter, exit = ExpandExit) {
+            val shown = remember(item.text) { clipText(item.text.trim(), NoticeMaxLines, NoticeMaxLineChars, NoticeMaxChars) }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .thinkingRule(colors.divider)
+                    .padding(start = StepTextInset, bottom = 6.dp),
+            ) {
+                SelectionContainer {
+                    Text(text = shown.text, style = OmsStyle.bodySmall, color = colors.textMuted)
+                }
+                if (shown.hiddenLines > 0) {
+                    Text(
+                        text = "… ${pluralize(shown.hiddenLines, "more line")} not shown",
+                        style = OmsStyle.caption,
+                        color = colors.textFaint,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
         }
     }

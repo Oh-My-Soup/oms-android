@@ -110,14 +110,32 @@ sealed interface TranscriptItem {
         val streaming: Boolean = false,
         /** `error` or `aborted` adds an error chip; otherwise null/ignored. */
         val stopReason: String? = null,
+        /** The error's human message (`Insufficient balance`), without status codes, JSON or request ids. */
         val errorMessage: String? = null,
+        /** The host's full error text when [errorMessage] was cut down from it, else null. */
+        val errorDetail: String? = null,
     ) : TranscriptItem
 
     /** A tool card not attached to an assistant message (orphan result or active tool). */
     data class Tool(override val key: String, val call: ToolCallView) : TranscriptItem
 
-    /** A `custom_message` with `display:true` (other than collab-prompt). */
-    data class Custom(override val key: String, val customType: String, val text: String) : TranscriptItem
+    /**
+     * Text oms injected for the model: a `custom_message` with `display:true` (other than
+     * collab-prompt), a harness block (`<system-notice>`, `<system-reminder>`, `<irc>`) of a prompt,
+     * an oms-written (`synthetic`) prompt or a parent agent's message. Shown as one line, [label]
+     * then [summary], that expands to [text].
+     */
+    data class Custom(
+        override val key: String,
+        /** The `customType`, or the harness tag (`system-reminder`, `irc`) or `synthetic` it came from. */
+        val customType: String,
+        /** The whole text, without its harness wrapper tags. */
+        val text: String,
+        /** What it is, e.g. "Background job completed", "System reminder" or "Message from Main". */
+        val label: String = customType,
+        /** One line of what it says, or null when [label] says it all. */
+        val summary: String? = null,
+    ) : TranscriptItem
 
     /** Divider/marker rows: compaction, branch summary, model change, thinking change. */
     data class Marker(override val key: String, val kind: MarkerKind, val text: String) : TranscriptItem

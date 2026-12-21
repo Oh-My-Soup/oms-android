@@ -1,5 +1,6 @@
 package dev.oms.remote.protocol
 
+import dev.oms.remote.protocol.api.HostText
 import dev.oms.remote.protocol.api.ToolCallView
 import dev.oms.remote.protocol.api.ToolStatus
 import kotlinx.serialization.json.JsonElement
@@ -95,13 +96,13 @@ internal class ToolViews {
             is JsonPrimitive -> args.takeIf { it.isString }?.content
             else -> null
         }
-        return value?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(MAX_SUMMARY).orEmpty()
+        return HostText.glyphs(value?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(MAX_SUMMARY).orEmpty())
     }
 
     private fun firstString(args: JsonObject): String? =
         args.values.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.takeIf(String::isNotBlank) }
 
-    private fun clean(text: String?): String? = text?.trim()?.takeIf { it.isNotEmpty() }
+    private fun clean(text: String?): String? = text?.trim()?.takeIf { it.isNotEmpty() }?.let(HostText::glyphs)
 
     private companion object {
         const val INTENT_KEY = "i"

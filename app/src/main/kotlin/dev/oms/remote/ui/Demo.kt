@@ -8,6 +8,7 @@ import dev.oms.remote.protocol.api.AgentTranscript
 import dev.oms.remote.protocol.api.AssistantBlock
 import dev.oms.remote.protocol.api.RemoteActions
 import dev.oms.remote.protocol.api.ConnectionStatus
+import dev.oms.remote.protocol.api.HostText
 import dev.oms.remote.protocol.api.MarkerKind
 import dev.oms.remote.protocol.api.Participant
 import dev.oms.remote.protocol.api.PendingRequest
@@ -24,7 +25,9 @@ import dev.oms.remote.protocol.api.TranscriptItem
 
 /*
  * Sample data for previews and the in-app demo. Exercises every row type, tool status,
- * markers, subagents, a pending approval plus a queued ask question, and a toast.
+ * markers, notices oms injected, a provider error, subagents, a pending approval plus a queued
+ * ask question, and a toast. Host text goes through [HostText] like the protocol's, so the title's
+ * Nerd Fonts icon shows as an emoji and the error as its message.
  */
 
 internal fun sampleApprovalRequest(): PendingRequest = PendingRequest(
@@ -132,6 +135,23 @@ const PING_INTERVAL_MS = 15_000; // must stay well below IDLE_TIMEOUT_MS
 ```
 
 I'll also add a regression test that holds a guest idle for 40 s.
+""".trimIndent()
+
+/** A session title card as a host with Nerd Fonts writes it: `nf-md-router_wireless` before the code. */
+private const val DemoTitle = "\uDB81\uDC69 RELAY: Fix relay keepalive"
+
+/** A provider error as the host reports it. */
+private const val DemoError =
+    """402 {"error":{"message":"Insufficient balance","type":"insufficient_balance_error","request_id":"req_8f2c41d07a"}}"""
+
+private val explorerReport = """
+Background job bg_3 has completed.
+Resume your work using the result below.
+
+## Timeouts in packages/collab-web
+- scripts/local-relay.ts:3 IDLE_TIMEOUT_MS = 30_000
+- scripts/local-relay.ts:4 PING_INTERVAL_MS = 45_000
+- src/backoff.ts:12 maxDelayMs: 5_000
 """.trimIndent()
 
 internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): SessionUiState {
@@ -244,11 +264,19 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
                 AssistantBlock.Tool(failingTest),
             ),
         ),
+        TranscriptItem.Custom(
+            key = "n-job",
+            customType = "async-result",
+            text = explorerReport,
+            label = "Background job completed",
+            summary = "explore-relay · 1m 35s",
+        ),
         TranscriptItem.Assistant(
             key = "a3",
             blocks = listOf(AssistantBlock.Text("The existing test still waits on the old interval.")),
             stopReason = "error",
-            errorMessage = "overloaded_error: the API is temporarily overloaded, retrying",
+            errorMessage = HostText.errorSummary(DemoError),
+            errorDetail = DemoError,
         ),
         TranscriptItem.Marker("m-compact", MarkerKind.Compaction, "context compacted · 128,400 tokens"),
         TranscriptItem.User(
@@ -259,8 +287,10 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
         ),
         TranscriptItem.Custom(
             key = "c1",
-            customType = "reminder",
-            text = "Remember to update the relay docs in docs/collab-v5-spec.md.",
+            customType = "system-reminder",
+            text = "The user manually modified the todo list.\nRemember to update the relay docs in docs/collab-v5-spec.md.",
+            label = "System reminder",
+            summary = "The user manually modified the todo list.",
         ),
         TranscriptItem.Marker("m-thinking", MarkerKind.ThinkingChange, "thinking → high"),
         TranscriptItem.Assistant(
@@ -275,7 +305,7 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
     )
 
     val header = SessionHeaderInfo(
-        title = "Fix relay keepalive",
+        title = HostText.glyphs(DemoTitle),
         cwd = "/home/dev/projects/oh-my-soup/packages/collab-web",
         modelName = "Claude Opus 4.5",
         modelId = "anthropic/claude-opus-4-5",
@@ -359,7 +389,14 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
         loadingOlder = false,
         pending = listOf(sampleApprovalRequest(), sampleAskMultiSelect()),
         agents = agents,
-        toasts = listOf(Toast(id = 1, level = ToastLevel.Info, text = "retry 1/3: overloaded_error", atMs = nowMs)),
+        toasts = listOf(
+            Toast(
+                id = 1,
+                level = ToastLevel.Info,
+                text = "retry 1/3: " + HostText.errorSummary("""529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"""),
+                atMs = nowMs,
+            ),
+        ),
     )
 }
 

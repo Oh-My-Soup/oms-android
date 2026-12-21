@@ -2,6 +2,7 @@ package dev.oms.remote.protocol
 
 import dev.oms.remote.protocol.api.AgentInfo
 import dev.oms.remote.protocol.api.AgentProgressInfo
+import dev.oms.remote.protocol.api.HostText
 import dev.oms.remote.protocol.api.Participant
 import dev.oms.remote.protocol.api.PendingRequest
 import dev.oms.remote.protocol.api.RequestKind
@@ -14,11 +15,14 @@ import kotlinx.serialization.json.intOrNull
 
 /** Pure mappings from wire JSON to the UI contract types. */
 internal object UiMappers {
-    /** `header.title ?: state.sessionName ?: "session"` (spec 8, blank treated as absent). */
+    /**
+     * `header.title ?: state.sessionName ?: "session"` (spec 8, blank treated as absent), its title-card
+     * icon drawn as an emoji ([HostText.glyphs]).
+     */
     fun title(header: JsonObject?, state: JsonObject?): String =
-        header?.str("title")?.takeIf(String::isNotBlank)
-            ?: state?.str("sessionName")?.takeIf(String::isNotBlank)
-            ?: "session"
+        (header?.str("title")?.let(HostText::glyphs)?.takeIf(String::isNotBlank)
+            ?: state?.str("sessionName")?.let(HostText::glyphs)?.takeIf(String::isNotBlank)
+            ?: "session").trim()
 
     /** Header facts from `welcome.header` and the latest `state` (spec 5.6); null before any welcome. */
     fun header(header: JsonObject?, state: JsonObject?, working: Boolean): SessionHeaderInfo? {
@@ -64,7 +68,7 @@ internal object UiMappers {
         val id = agent.str("id") ?: return null
         return AgentInfo(
             id = id,
-            displayName = agent.str("displayName") ?: id,
+            displayName = HostText.glyphs(agent.str("displayName") ?: id),
             kind = agent.str("kind") ?: "sub",
             parentId = agent.str("parentId"),
             status = agent.str("status") ?: "idle",
@@ -78,15 +82,17 @@ internal object UiMappers {
     private fun progress(data: JsonObject): AgentProgressInfo? {
         val p = data.obj("progress") ?: return null
         return AgentProgressInfo(
-            task = p.str("task"),
+            task = p.str("task")?.let(HostText::glyphs),
             status = p.str("status") ?: "running",
             currentTool = p.str("currentTool"),
-            lastIntent = p.str("lastIntent"),
+            lastIntent = p.str("lastIntent")?.let(HostText::glyphs),
             toolCount = p.int("toolCount") ?: 0,
             tokens = p.long("tokens") ?: 0,
             cost = p.double("cost") ?: 0.0,
             durationMs = p.long("durationMs") ?: 0,
-            recentOutput = p.arr("recentOutput").orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content },
+            recentOutput = p.arr("recentOutput").orEmpty().mapNotNull { line ->
+                (line as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(HostText::glyphs)
+            },
             model = p.str("resolvedModel")?.takeIf(String::isNotBlank),
             agentType = (p.str("agent") ?: data.str("agent"))?.takeIf(String::isNotBlank),
             parentToolCallId = data.str("parentToolCallId"),

@@ -129,7 +129,57 @@ class SessionReducerTest {
         assertEquals(TranscriptItem.Marker("e6", MarkerKind.Compaction, "context compacted · 12.3k tokens"), ui.items[4])
         assertEquals(TranscriptItem.Marker("e7", MarkerKind.ModelChange, "model → anthropic/claude-x"), ui.items[5])
         assertEquals(TranscriptItem.Marker("e8", MarkerKind.ThinkingChange, "thinking → off"), ui.items[6])
-        assertEquals(TranscriptItem.Custom("e10", "note", "hi"), ui.items[7])
+        assertEquals(TranscriptItem.Custom("e10", "note", "hi", label = "Note", summary = "hi"), ui.items[7])
+    }
+
+    @Test
+    fun injectedTextBecomesNoticesAndErrorsReadShort() {
+        val r = reducer()
+        val reminder = """Fix it\n\n<system-reminder>\nToday: 2026-12-21\n</system-reminder>"""
+        val parent = """[Wait interrupted by message]\n<irc from=\"parent\" agent=\"Main\">\nStop now\n</irc>"""
+        val raw = """402 {\"error\":{\"message\":\"Insufficient balance\",\"request_id\":\"r-1\"}}"""
+        r.feed(
+            welcome(entryCount = 6).replace("Fix login", """\uDB80\uDCE4 HYPR: Fix login"""),
+            chunk(
+                true,
+                user("e1", reminder),
+                """{"type":"message","id":"e2","message":{"role":"user","content":"# Plan mode\nWrite the plan","synthetic":true}}""",
+                """{"type":"message","id":"e3","message":{"role":"user","content":"$parent","parentIrc":{"from":"Main","body":"Stop now"}}}""",
+                """{"type":"custom_message","id":"e4","customType":"skill-prompt","content":"[IMPORTANT: skill]\n\n# Steps","display":true,""" +
+                    """"details":{"name":"report","args":"draft it","lineCount":3}}""",
+                """{"type":"custom_message","id":"e5","customType":"async-result","content":"<system-notice>\nBackground job bg_1 has completed.\n</system-notice>",""" +
+                    """"display":true,"details":{"jobs":[{"jobId":"bg_1","type":"bash","status":"completed","label":"make test","durationMs":4000}]}}""",
+                """{"type":"message","id":"e6","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"$raw"}}""",
+            ),
+        )
+        val ui = r.uiState()
+        assertEquals("🐛 HYPR: Fix login", ui.header?.title)
+        assertEquals(listOf("e1", "e1:0", "e2", "e3", "e4", "e4:skill", "e5", "e6"), ui.items.map { it.key })
+        assertEquals(TranscriptItem.User("e1", "Fix it"), ui.items[0])
+        assertEquals(
+            TranscriptItem.Custom("e1:0", "system-reminder", "Today: 2026-12-21", label = "System reminder", summary = "Today: 2026-12-21"),
+            ui.items[1],
+        )
+        assertEquals(
+            TranscriptItem.Custom("e2", "synthetic", "# Plan mode\nWrite the plan", label = "Synthetic input", summary = "Plan mode"),
+            ui.items[2],
+        )
+        assertEquals(TranscriptItem.Custom("e3", "irc", "Stop now", label = "Message from Main", summary = "Stop now"), ui.items[3])
+        assertEquals(TranscriptItem.User("e4", "/skill:report draft it"), ui.items[4])
+        assertEquals("Skill", assertIs<TranscriptItem.Custom>(ui.items[5]).label)
+        val job = assertIs<TranscriptItem.Custom>(ui.items[6])
+        assertEquals("Background job completed", job.label)
+        assertEquals("make test · 4s", job.summary)
+        val failed = assertIs<TranscriptItem.Assistant>(ui.items[7])
+        assertEquals("Insufficient balance", failed.errorMessage)
+        assertEquals("""402 {"error":{"message":"Insufficient balance","request_id":"r-1"}}""", failed.errorDetail)
+
+        r.feed(
+            event("""{"type":"auto_retry_start","attempt":2,"maxAttempts":3,"errorMessage":"$raw"}"""),
+            event("""{"type":"notice","level":"error","message":"429 {\"status\":429,\"title\":\"Too Many Requests\"}"}"""),
+            event("""{"type":"notice","level":"info","message":"\uF00C Saved"}"""),
+        )
+        assertEquals(listOf("retry 2/3: Insufficient balance", "Too Many Requests", "✔ Saved"), r.uiState().toasts.map { it.text })
     }
 
     @Test
