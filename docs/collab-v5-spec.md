@@ -684,7 +684,7 @@ Plus skills, prompt templates, file slash commands, custom commands and MCP prom
 
 - Every `command` gets exactly one `command-end`, refusals included, unless the room ends first. `status` is `done` (ran to completion), `prompt` (handed to the agent as a prompt; it continues in the transcript), `cancelled` (stopped by `command-cancel`) or `error` (`message` says why: read-only link, host still starting, session transition, host-only or unknown command, or the command failed).
 - `command-output` frames carry Markdown for the asking guest only, at most 256 KiB each. A frame with `delta:true` continues the previous output without a break (a streaming `/btw` answer); otherwise it is a new block.
-- `agentId` asks a subagent instead of the main session; only `/btw` accepts it.
+- `agentId` asks a subagent instead of the main session; `/btw` accepts it, and an oh-my-soup host with per-agent model control also takes `/model`, `/switch` and `/effort` (session-only for that subagent; `/model` there never changes defaults). Older hosts refuse those with "Only /btw can run in an agent panel".
 - `{"t":"command-cancel","reqId":21}` stops a command still producing output. Unknown and finished requests are ignored.
 - The host shows a notice naming the guest and the command, without its arguments; it reaches every participant as a `notice` event.
 

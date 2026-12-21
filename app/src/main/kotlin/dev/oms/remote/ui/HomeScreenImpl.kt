@@ -1,7 +1,13 @@
 package dev.oms.remote.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -15,13 +21,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -38,23 +44,31 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,22 +77,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
+/**
+ * [initialPasteOpen] starts with the paste-a-link card expanded (previews and screenshots).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreenImpl(
@@ -93,26 +115,54 @@ internal fun HomeScreenImpl(
     onDeleteHost: (HostEntry) -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenDemo: () -> Unit,
+    initialPasteOpen: Boolean = false,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
+    val colors = OmsStyle.colors
     var renameTarget by remember { mutableStateOf<HostEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<HostEntry?>(null) }
-    var pasteOpen by rememberSaveable { mutableStateOf(false) }
+    var pasteOpen by rememberSaveable { mutableStateOf(initialPasteOpen) }
     LaunchedEffect(linkError) { if (linkError != null) pasteOpen = true }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = colors.page,
+        contentColor = colors.text,
         topBar = {
             LargeTopAppBar(
-                title = { Text("oms remote") },
+                title = { BrandTitle() },
+                actions = {
+                    if (onOpenSettings != null) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
+                    }
+                },
                 scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.page,
+                    scrolledContainerColor = colors.page,
+                    titleContentColor = colors.text,
+                    actionIconContentColor = colors.textMuted,
+                    navigationIconContentColor = colors.text,
+                ),
             )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = onScanQr,
                 icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
-                text = { Text("Scan QR") },
+                text = { Text("Scan QR", style = MaterialTheme.typography.labelLarge) },
+                shape = CircleShape,
+                containerColor = colors.text,
+                contentColor = colors.onText,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 2.dp,
+                    focusedElevation = 2.dp,
+                    hoveredElevation = 3.dp,
+                ),
             )
         },
     ) { inner ->
@@ -122,8 +172,8 @@ internal fun HomeScreenImpl(
                 .padding(inner)
                 .consumeWindowInsets(inner)
                 .imePadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (notificationsBlocked) {
                 item(key = "notifications") { NotificationsBanner(onRequestNotifications) }
@@ -134,9 +184,10 @@ internal fun HomeScreenImpl(
                 item(key = "hosts-title") {
                     Text(
                         text = "Saved hosts",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        style = OmsStyle.caption,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textFaint,
+                        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
                     )
                 }
                 items(hosts, key = { it.id }) { host ->
@@ -155,11 +206,15 @@ internal fun HomeScreenImpl(
                     onToggle = { pasteOpen = !pasteOpen },
                     linkError = linkError,
                     onPasteLink = onPasteLink,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
             item(key = "demo") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = onOpenDemo) { Text("Demo") }
+                    TextButton(
+                        onClick = onOpenDemo,
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textMuted),
+                    ) { Text("Demo", style = MaterialTheme.typography.labelLarge) }
                 }
             }
         }
@@ -187,12 +242,103 @@ internal fun HomeScreenImpl(
                         onDeleteHost(host)
                         deleteTarget = null
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
                 ) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteTarget = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.text),
+                ) { Text("Cancel") }
+            },
+            containerColor = colors.elevated,
+            iconContentColor = colors.danger,
+            titleContentColor = colors.text,
+            textContentColor = colors.textMuted,
         )
     }
+}
+
+/**
+ * Accent dot + mono "oms remote". The large app bar composes the title twice (expanded with a
+ * headline style, collapsed with a title style); pick the size from the provided style.
+ */
+@Composable
+private fun BrandTitle() {
+    val provided = LocalTextStyle.current.fontSize
+    val large = provided.isSp && provided.value >= 24f
+    val style = if (large) {
+        TextStyle(fontFamily = MonoFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+    } else {
+        MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFamily, fontWeight = FontWeight.SemiBold)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (large) 10.dp else 8.dp),
+    ) {
+        Box(Modifier.size(8.dp).background(OmsStyle.colors.text, CircleShape))
+        Text("oms remote", style = style, color = OmsStyle.colors.text, maxLines = 1)
+    }
+}
+
+/** Filled monochrome pill colors (text fill, onText label). */
+@Composable
+private fun homePrimaryColors(): ButtonColors {
+    val c = OmsStyle.colors
+    return ButtonDefaults.buttonColors(
+        containerColor = c.text,
+        contentColor = c.onText,
+        disabledContainerColor = c.raisedHigh,
+        disabledContentColor = c.textDisabled,
+    )
+}
+
+/** Filled field colors: [container] fill, no indicator line, text-colored cursor. */
+@Composable
+internal fun homeFieldColors(container: Color): TextFieldColors {
+    val c = OmsStyle.colors
+    return TextFieldDefaults.colors(
+        focusedContainerColor = container,
+        unfocusedContainerColor = container,
+        disabledContainerColor = container,
+        errorContainerColor = c.dangerSoft,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent,
+        errorIndicatorColor = Color.Transparent,
+        focusedTextColor = c.text,
+        unfocusedTextColor = c.text,
+        errorTextColor = c.text,
+        focusedLabelColor = c.textMuted,
+        unfocusedLabelColor = c.textFaint,
+        errorLabelColor = c.danger,
+        focusedPlaceholderColor = c.textFaint,
+        unfocusedPlaceholderColor = c.textFaint,
+        focusedTrailingIconColor = c.textMuted,
+        unfocusedTrailingIconColor = c.textMuted,
+        errorTrailingIconColor = c.textMuted,
+        errorSupportingTextColor = c.danger,
+        cursorColor = c.text,
+        errorCursorColor = c.danger,
+    )
+}
+
+/** An 8dp live dot whose alpha pulses (draw phase only). */
+@Composable
+private fun LiveDot(color: Color, size: androidx.compose.ui.unit.Dp = 7.dp) {
+    val transition = rememberInfiniteTransition(label = "host-live")
+    val alpha = transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+        label = "host-live-alpha",
+    )
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer { this.alpha = alpha.value }
+            .background(color, CircleShape),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -204,14 +350,14 @@ private fun HostCard(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val colors = OmsStyle.colors
     val haptics = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (active) scheme.primaryContainer else scheme.surfaceContainerLow,
-        contentColor = if (active) scheme.onPrimaryContainer else scheme.onSurface,
-        border = if (active) BorderStroke(1.5.dp, scheme.primary) else BorderStroke(1.dp, scheme.outlineVariant),
+        shape = OmsShapes.lg,
+        color = colors.raised,
+        contentColor = colors.text,
+        border = if (active) BorderStroke(1.5.dp, colors.textFaint) else null,
     ) {
         Row(
             modifier = Modifier
@@ -225,73 +371,100 @@ private fun HostCard(
                     },
                     onClick = onOpen,
                 )
-                .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp),
+                .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .background(if (active) scheme.primary else scheme.secondaryContainer, CircleShape),
+                    .size(40.dp)
+                    .background(if (active) colors.accentSoft else colors.raisedHigh, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Computer,
                     contentDescription = null,
-                    tint = if (active) scheme.onPrimary else scheme.onSecondaryContainer,
+                    tint = if (active) colors.onAccentSoft else colors.textMuted,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(host.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = host.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     text = host.relayHost,
                     style = OmsStyle.monoSmall,
-                    color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                    color = colors.textFaint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AccessBadge(host.canWrite)
                     Text(
                         text = host.lastConnectedMs?.let { relativeTime(it) } ?: "never connected",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        style = OmsStyle.caption,
+                        color = colors.textFaint,
                         maxLines = 1,
                     )
                 }
             }
             if (active) {
-                Surface(shape = CircleShape, color = scheme.primary, contentColor = scheme.onPrimary) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).background(OmsStyle.status.live, CircleShape))
-                        Text("Open", style = MaterialTheme.typography.labelLarge)
-                    }
+                Row(
+                    modifier = Modifier
+                        .background(colors.text, CircleShape)
+                        .padding(start = 10.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LiveDot(colors.accent)
+                    Text("Open", style = MaterialTheme.typography.labelLarge, color = colors.onText)
                 }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Options for ${host.name}")
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Options for ${host.name}",
+                        tint = colors.textMuted,
+                    )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = OmsShapes.md,
+                    containerColor = colors.elevated,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, colors.hairline),
+                ) {
                     DropdownMenuItem(
                         text = { Text("Rename") },
                         leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+                        colors = MenuDefaults.itemColors(
+                            textColor = colors.text,
+                            leadingIconColor = colors.textMuted,
+                        ),
                         onClick = {
                             menuOpen = false
                             onRename()
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete", color = scheme.error) },
-                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = scheme.error) },
+                        text = { Text("Delete") },
+                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
+                        colors = MenuDefaults.itemColors(
+                            textColor = colors.danger,
+                            leadingIconColor = colors.danger,
+                        ),
                         onClick = {
                             menuOpen = false
                             onDelete()
@@ -305,54 +478,62 @@ private fun HostCard(
 
 @Composable
 private fun AccessBadge(canWrite: Boolean) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = if (canWrite) scheme.tertiaryContainer else scheme.surfaceContainerHighest,
-        contentColor = if (canWrite) scheme.onTertiaryContainer else scheme.onSurfaceVariant,
+    val colors = OmsStyle.colors
+    val fg = if (canWrite) colors.onAccentSoft else colors.textMuted
+    Row(
+        modifier = Modifier
+            .clip(OmsShapes.xs)
+            .background(if (canWrite) colors.accentSoft else colors.raisedHigh)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Icon(
-                imageVector = if (canWrite) Icons.Outlined.Tune else Icons.Outlined.Visibility,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(if (canWrite) "control" else "view only", style = MaterialTheme.typography.labelSmall)
-        }
+        Icon(
+            imageVector = if (canWrite) Icons.Outlined.Tune else Icons.Outlined.Visibility,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = if (canWrite) "control" else "view only",
+            style = OmsStyle.caption,
+            fontWeight = FontWeight.Medium,
+            color = fg,
+        )
     }
 }
 
 @Composable
 private fun NotificationsBanner(onRequestNotifications: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
+    val colors = OmsStyle.colors
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = scheme.tertiaryContainer,
-        contentColor = scheme.onTertiaryContainer,
+        shape = OmsShapes.lg,
+        color = colors.warnSoft,
+        contentColor = colors.onWarnSoft,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Outlined.NotificationsOff, contentDescription = null)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Notifications are off", style = MaterialTheme.typography.titleSmall)
+            Icon(
+                Icons.Outlined.NotificationsOff,
+                contentDescription = null,
+                tint = colors.warn,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Notifications are off", style = MaterialTheme.typography.titleSmall, color = colors.onWarnSoft)
                 Text(
                     text = "Allow them to hear when the agent needs your approval or finishes a turn.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = OmsStyle.bodySmall,
+                    color = colors.onWarnSoft,
                 )
                 Button(
                     onClick = onRequestNotifications,
-                    modifier = Modifier.padding(top = 4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.tertiary,
-                        contentColor = scheme.onTertiary,
-                    ),
-                ) { Text("Allow notifications") }
+                    modifier = Modifier.padding(top = 8.dp),
+                    shape = CircleShape,
+                    colors = homePrimaryColors(),
+                ) { Text("Allow notifications", style = MaterialTheme.typography.labelLarge) }
             }
         }
     }
@@ -360,36 +541,46 @@ private fun NotificationsBanner(onRequestNotifications: () -> Unit) {
 
 @Composable
 private fun EmptyHosts() {
-    val scheme = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(24.dp), color = scheme.surfaceContainerLow) {
+    val colors = OmsStyle.colors
+    Surface(shape = OmsShapes.xl, color = colors.raised, contentColor = colors.text) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
-                modifier = Modifier.size(64.dp).background(scheme.primaryContainer, CircleShape),
+                modifier = Modifier.size(56.dp).background(colors.accentSoft, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Terminal,
                     contentDescription = null,
-                    tint = scheme.onPrimaryContainer,
-                    modifier = Modifier.size(32.dp),
+                    tint = colors.onAccentSoft,
+                    modifier = Modifier.size(28.dp),
                 )
             }
-            Text("Connect to oms", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Connect to oms",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.text,
+                modifier = Modifier.padding(top = 4.dp),
+            )
             Text(
                 text = "Follow the transcript, send prompts and answer approvals from your phone.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
+                style = OmsStyle.bodySmall,
+                color = colors.textMuted,
                 textAlign = TextAlign.Center,
             )
             Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                val code = SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainerHighest)
+                val code = SpanStyle(
+                    fontFamily = MonoFamily,
+                    fontSize = 13.sp,
+                    background = colors.raisedHigh,
+                    color = colors.text,
+                )
                 Step(1) {
                     Text(
                         text = buildAnnotatedString {
@@ -397,20 +588,23 @@ private fun EmptyHosts() {
                             withStyle(code) { append(" /collab ") }
                             append(" in oms.")
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = OmsStyle.bodySmall,
+                        color = colors.text,
                     )
                 }
                 Step(2) {
                     Text(
                         text = "Tap Scan QR and point the camera at the QR code it prints.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = OmsStyle.bodySmall,
+                        color = colors.text,
                     )
                 }
                 Step(3) {
                     Text(
                         text = "Works anywhere your phone can reach the relay, including over Tailscale. " +
                             "The relay only forwards encrypted traffic.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = OmsStyle.bodySmall,
+                        color = colors.text,
                     )
                 }
             }
@@ -420,16 +614,31 @@ private fun EmptyHosts() {
 
 @Composable
 private fun Step(number: Int, content: @Composable () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
+    val colors = OmsStyle.colors
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(
-            modifier = Modifier.size(24.dp).background(scheme.secondaryContainer, CircleShape),
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(20.dp)
+                .background(colors.raisedHigh, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text("$number", style = MaterialTheme.typography.labelMedium, color = scheme.onSecondaryContainer)
+            Text("$number", style = OmsStyle.caption, fontWeight = FontWeight.SemiBold, color = colors.textMuted)
         }
-        Box(Modifier.weight(1f).padding(top = 2.dp)) { content() }
+        Box(Modifier.weight(1f)) { content() }
     }
+}
+
+/** Fill for fields inside a `raised` card: `page` reads against `raised` in both themes. */
+@Composable
+@ReadOnlyComposable
+private fun fieldOnRaised(): Color = OmsStyle.colors.page
+
+/** Fill for a field inside an `elevated` dialog. */
+@Composable
+@ReadOnlyComposable
+private fun fieldOnElevated(): Color {
+    return OmsStyle.colors.raisedOnElevated
 }
 
 @Composable
@@ -438,17 +647,20 @@ private fun PasteLinkSection(
     onToggle: () -> Unit,
     linkError: String?,
     onPasteLink: (link: String, name: String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val colors = OmsStyle.colors
     var link by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "paste-chevron")
+    val fieldColors = homeFieldColors(fieldOnRaised())
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = scheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        modifier = modifier,
+        shape = OmsShapes.lg,
+        color = colors.raised,
+        contentColor = colors.text,
     ) {
         Column {
             Row(
@@ -459,18 +671,24 @@ private fun PasteLinkSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Icon(Icons.Outlined.Link, contentDescription = null, tint = scheme.primary)
-                Column(Modifier.weight(1f)) {
-                    Text("Paste a link", style = MaterialTheme.typography.titleSmall)
+                Box(
+                    modifier = Modifier.size(40.dp).background(colors.raisedHigh, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Paste a link", style = MaterialTheme.typography.titleSmall, color = colors.text)
                     Text(
                         text = "Use the link /collab prints when you can't scan.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
+                        style = OmsStyle.caption,
+                        color = colors.textMuted,
                     )
                 }
                 Icon(
                     imageVector = Icons.Outlined.ExpandMore,
                     contentDescription = null,
+                    tint = colors.textFaint,
                     modifier = Modifier.rotate(rotation),
                 )
             }
@@ -479,16 +697,18 @@ private fun PasteLinkSection(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
+                    TextField(
                         value = link,
                         onValueChange = { link = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Collab link") },
-                        placeholder = { Text("https://… or room.secret") },
+                        placeholder = { Text("https://… or room.secret", style = OmsStyle.mono) },
                         isError = linkError != null,
                         supportingText = linkError?.let { error -> { Text(error) } },
                         textStyle = OmsStyle.mono,
                         maxLines = 4,
+                        shape = OmsShapes.md,
+                        colors = fieldColors,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                         trailingIcon = {
                             IconButton(
@@ -504,21 +724,26 @@ private fun PasteLinkSection(
                             }
                         },
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = name,
                         onValueChange = { name = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Name (optional)") },
                         placeholder = { Text("Work laptop") },
                         singleLine = true,
+                        shape = OmsShapes.md,
+                        colors = fieldColors,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.End) {
                         Button(
                             onClick = { onPasteLink(link.trim(), name.trim()) },
                             enabled = link.isNotBlank(),
+                            shape = CircleShape,
+                            colors = homePrimaryColors(),
+                            modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            Text("Connect")
+                            Text("Connect", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -529,22 +754,37 @@ private fun PasteLinkSection(
 
 @Composable
 private fun RenameDialog(host: HostEntry, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    val colors = OmsStyle.colors
     var name by rememberSaveable(host.id) { mutableStateOf(host.name) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename host") },
         text = {
-            OutlinedTextField(
+            TextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Name") },
                 singleLine = true,
+                shape = OmsShapes.md,
+                colors = homeFieldColors(fieldOnElevated()),
                 modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text("Save") }
+            TextButton(
+                onClick = { onConfirm(name.trim()) },
+                enabled = name.isNotBlank(),
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.text, disabledContentColor = colors.textDisabled),
+            ) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.textMuted),
+            ) { Text("Cancel") }
+        },
+        containerColor = colors.elevated,
+        titleContentColor = colors.text,
+        textContentColor = colors.textMuted,
     )
 }

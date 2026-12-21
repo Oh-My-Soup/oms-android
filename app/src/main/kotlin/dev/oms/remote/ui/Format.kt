@@ -77,6 +77,23 @@ internal fun relativeTime(epochMs: Long, nowMs: Long = System.currentTimeMillis(
 
 internal fun pluralize(n: Int, one: String, many: String = one + "s"): String = "$n ${if (n == 1) one else many}"
 
+/** Distinct tool names in first-use order with repeat counts, e.g. "read ×2 · grep · edit". */
+internal fun toolNamesSummary(names: List<String>): String {
+    val counts = LinkedHashMap<String, Int>()
+    for (name in names) counts[name] = (counts[name] ?: 0) + 1
+    return counts.entries.joinToString(" · ") { (name, n) -> if (n > 1) "$name ×$n" else name }
+}
+
+/** Elapsed seconds as a short timer label: "8s", "1m 05s", "1h 02m". */
+internal fun formatElapsed(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    return when {
+        s < 60 -> "${s}s"
+        s < 3600 -> String.format(Locale.US, "%dm %02ds", s / 60, s % 60)
+        else -> String.format(Locale.US, "%dh %02dm", s / 3600, (s % 3600) / 60)
+    }
+}
+
 /** Icon for a tool card, chosen by tool name. */
 internal fun toolIcon(name: String): ImageVector {
     val n = name.lowercase(Locale.US)

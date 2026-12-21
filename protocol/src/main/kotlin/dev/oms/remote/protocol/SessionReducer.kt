@@ -2,6 +2,7 @@ package dev.oms.remote.protocol
 
 import dev.oms.remote.protocol.api.AgentCommand
 import dev.oms.remote.protocol.api.AgentInfo
+import dev.oms.remote.protocol.api.AgentTranscript
 import dev.oms.remote.protocol.api.CollabLink
 import dev.oms.remote.protocol.api.CommandCompletions
 import dev.oms.remote.protocol.api.CommandInfo
@@ -24,7 +25,14 @@ import dev.oms.remote.protocol.api.ToastLevel
 import dev.oms.remote.protocol.api.TranscriptItem
 import kotlinx.serialization.json.JsonObject
 
-internal enum class SessionTimer { Welcome, Snapshot, History }
+internal enum class SessionTimer {
+    Welcome,
+    Snapshot,
+    History,
+
+    /** The watched subagent's transcript: the next poll, or the reply timeout while a read is out. */
+    AgentTranscript,
+}
 
 /** Side effects the reducer asks its owner to perform. All calls happen on the session's actor. */
 internal interface SessionEffects {
@@ -76,6 +84,67 @@ internal class SessionReducer(
 
     private class PendingHistory(val reqId: Long, val cursorId: String)
 
+    /**
+     * The subagent followed for [watchAgent]: its session file read by byte offset with
+     * `fetch-transcript` (spec 5.2), keeping the newest renderable entries.
+     */
+    private class AgentWatch(val agentId: String) {
+        val entries = ArrayDeque<JsonObject>()
+        private val ids = HashSet<String>()
+
+        /** Where the next read starts: the last reply's `newSize`, a byte offset. */
+        var offset = 0L
+
+        /** The outstanding `fetch-transcript`, if any. */
+        var reqId: Long? = null
+
+        /** The host answered a read at least once. */
+        var answered = false
+
+        /** A terminal `transcript.error`; reading stopped. */
+        var error: String? = null
+
+        /** The roster lists the agent without a session file yet; reading starts once it has one. */
+        var waitingForFile = false
+
+        /** The roster says the agent is `running`. */
+        var running = false
+
+        /** Consecutive empty reads while the agent was not running. */
+        var idlePolls = 0
+
+        /** Polling paused after [MAX_IDLE_POLLS] empty reads of an agent that is not running. */
+        var idle = false
+
+        var items: List<TranscriptItem>? = null
+        var ui: AgentTranscript? = null
+
+        fun clear() {
+            entries.clear()
+            ids.clear()
+            offset = 0
+            items = null
+        }
+
+        /**
+         * Adds the renderable session entries of whole JSONL [text]. The file's header (`title`,
+         * `session`) and bookkeeping lines (`session_init`, `model_usage`, …) are skipped, as is
+         * anything that is not a JSON object with an id.
+         */
+        fun append(text: String) {
+            for (line in text.lineSequence()) {
+                if (line.isBlank()) continue
+                val entry = parseJsonObject(line) ?: continue
+                if (entry.str("type") !in AGENT_ENTRY_TYPES) continue
+                val id = entry.str("id") ?: continue
+                if (!ids.add(id)) continue
+                entries.addLast(entry)
+                if (entries.size > MAX_AGENT_ENTRIES) ids.remove(entries.removeFirst().entryId())
+                items = null
+            }
+        }
+    }
+
     private class StreamBaseline(val id: Long, val revision: Long, val message: JsonObject)
 
     // Connection
@@ -115,6 +184,7 @@ internal class SessionReducer(
     private val progress = LinkedHashMap<String, JsonObject>()
     private val lifecycle = LinkedHashMap<String, JsonObject>()
     private var unlistedBusIds: Set<String> = emptySet()
+    private var watch: AgentWatch? = null
 
     // Host controls: commands (v5), the model catalog (welcome.features), the guest's own requests
     private var features: Set<String> = emptySet()
@@ -175,6 +245,7 @@ internal class SessionReducer(
 
     // Derived-state caches
     private val transcript = TranscriptBuilder()
+    private val agentTranscriptBuilder = TranscriptBuilder()
     private var committed: TranscriptBuilder.Committed? = null
     private var items: List<TranscriptItem>? = null
     private var agentInfos: List<AgentInfo>? = null
@@ -236,6 +307,12 @@ internal class SessionReducer(
                 history = null
                 toast(ToastLevel.Warning, "Loading older messages timed out. Try again.")
             }
+            // The next poll is due, or the read went unanswered: transient (spec 4.9), ask again
+            // from the same offset.
+            SessionTimer.AgentTranscript -> watch?.let { w ->
+                w.reqId = null
+                fetchAgentTranscript()
+            }
         }
     }
 
@@ -247,6 +324,7 @@ internal class SessionReducer(
         clearHistoryRequest()
         resetStream()
         dropControlRequests()
+        dropAgentTranscriptRead()
     }
 
     /** Replies to requests sent on a lost socket never arrive; a command may still have run on the host. */
@@ -273,6 +351,7 @@ internal class SessionReducer(
         clearHistoryRequest()
         resetStream()
         dropControlRequests()
+        dropAgentTranscriptRead()
         activeTools.clear()
         pending.clear()
         awaitingReplay = null
@@ -303,6 +382,7 @@ internal class SessionReducer(
                 agents = frame.agents
                 pruneBusMaps()
                 agentInfos = null
+                syncWatchedAgent()
             }
             is HostFrame.UiRequest -> onUiRequest(frame.request)
             is HostFrame.UiRequestEnd -> onUiRequestEnd(frame.reqId)
@@ -313,7 +393,8 @@ internal class SessionReducer(
             is HostFrame.Models -> onModels(frame)
             is HostFrame.Bye -> end(frame.reason)
             is HostFrame.Error -> if (welcomed) toast(ToastLevel.Error, frame.message) else onJoinRefused(frame.message)
-            is HostFrame.Transcript, is HostFrame.Unknown -> Unit
+            is HostFrame.Transcript -> onTranscript(frame)
+            is HostFrame.Unknown -> Unit
         }
     }
 
@@ -376,6 +457,7 @@ internal class SessionReducer(
         lifecycle.clear()
         unlistedBusIds = emptySet()
         agentInfos = null
+        syncWatchedAgent()
         resetStream()
         activeTools.clear()
         clearHistoryRequest()
@@ -424,6 +506,7 @@ internal class SessionReducer(
         attempt = 0
         nextRetryAtMs = null
         statusMessage = null
+        resumeAgentTranscript()
     }
 
     private fun onEntry(entry: JsonObject) {
@@ -590,7 +673,8 @@ internal class SessionReducer(
 
     private fun onBus(frame: HostFrame.Bus) {
         when (frame.channel) {
-            "task:subagent:progress" -> frame.data.obj("progress")?.let { p -> p.str("id")?.let { progress[it] = p } }
+            // The whole payload: `parentToolCallId` sits next to `progress`, not inside it.
+            "task:subagent:progress" -> frame.data.obj("progress")?.str("id")?.let { progress[it] = frame.data }
             "task:subagent:lifecycle" -> frame.data.str("id")?.let { lifecycle[it] = frame.data }
             else -> return
         }
@@ -800,6 +884,14 @@ internal class SessionReducer(
         startRun(command.take(MAX_RUN_LABEL), refreshesModels = name in MODEL_COMMANDS) { GuestFrames.command(it, command) }
     }
 
+    /** [runCommand] on subagent [agentId] (`command.agentId`, spec 5.2a); the host takes only `/btw` so. */
+    fun runAgentCommand(agentId: String, text: String) {
+        val command = text.trim()
+        if (!canControl || agentId.isBlank() || !command.startsWith("/") || command.length < 2) return
+        val agent = agents.firstOrNull { it.str("id") == agentId }?.str("displayName")?.takeIf(String::isNotBlank) ?: agentId
+        startRun("${command.take(MAX_RUN_LABEL)} · $agent", refreshesModels = false) { GuestFrames.command(it, command, agentId) }
+    }
+
     /** Only a command that is still producing output (a streaming `/btw` answer) stops; the host ends it `cancelled`. */
     fun cancelCommandRun(id: Long) {
         if (!canControl) return
@@ -946,6 +1038,135 @@ internal class SessionReducer(
         models = frame.catalog
     }
 
+    // ── Subagent transcripts ────────────────────────────────────────────────────────────────
+
+    /**
+     * Follow [agentId]'s session file, or stop with null. Asking again for the agent already
+     * watched resumes a read that paused (idle) or ended on an error, from where it stopped; while
+     * it is still reading this is a no-op. `fetch-transcript` needs no write token.
+     */
+    fun watchAgent(agentId: String?) {
+        val current = watch
+        if (agentId == null) {
+            if (current == null) return
+            watch = null
+            disarm(SessionTimer.AgentTranscript)
+            return
+        }
+        if (current?.agentId == agentId) {
+            if (current.error == null && !current.idle) return
+            current.error = null
+            current.idle = false
+            current.idlePolls = 0
+            current.ui = null
+            fetchAgentTranscript()
+            return
+        }
+        disarm(SessionTimer.AgentTranscript)
+        watch = AgentWatch(agentId)
+        syncWatchedAgent()
+        fetchAgentTranscript()
+    }
+
+    /**
+     * Follows the watched agent's roster entry: its status, and whether it has a session file yet.
+     * Reading resumes when the file appears or when an agent that went idle runs again.
+     */
+    private fun syncWatchedAgent() {
+        val w = watch ?: return
+        val agent = agents.firstOrNull { it.str("id") == w.agentId }
+        val running = agent?.str("status") == "running"
+        if (running != w.running) {
+            w.running = running
+            w.items = null
+            w.ui = null
+        }
+        // An unlisted agent is still read: the host answers for any agent it knows, or errs.
+        val waiting = agent != null && agent.bool("hasSessionFile") != true
+        var resume = false
+        if (waiting != w.waitingForFile) {
+            w.waitingForFile = waiting
+            w.ui = null
+            resume = !waiting
+        }
+        if (running && w.idle) {
+            w.idle = false
+            w.idlePolls = 0
+            resume = true
+        }
+        if (resume) fetchAgentTranscript()
+    }
+
+    /** A (re)join completed: read on from the last offset, since the agent may have written meanwhile. */
+    private fun resumeAgentTranscript() {
+        val w = watch ?: return
+        w.idle = false
+        w.idlePolls = 0
+        fetchAgentTranscript()
+    }
+
+    /** Sends the watched agent's next `fetch-transcript` unless one is out, reading stopped, or the session is not live. */
+    private fun fetchAgentTranscript() {
+        val w = watch ?: return
+        if (w.reqId != null || w.error != null || w.idle || w.waitingForFile || phase != Phase.Live || !welcomed) return
+        val reqId = ++reqSeq
+        w.reqId = reqId
+        arm(SessionTimer.AgentTranscript, TRANSCRIPT_TIMEOUT_MS)
+        effects.send(GuestFrames.fetchTranscript(reqId, w.agentId, w.offset))
+    }
+
+    /** The socket is gone, and with it the reply to the read in flight; entries and offset stay. */
+    private fun dropAgentTranscriptRead() {
+        watch?.reqId = null
+        disarm(SessionTimer.AgentTranscript)
+    }
+
+    private fun onTranscript(frame: HostFrame.Transcript) {
+        val w = watch ?: return
+        if (frame.reqId != w.reqId) return
+        w.reqId = null
+        disarm(SessionTimer.AgentTranscript)
+        w.answered = true
+        w.ui = null
+        frame.error?.let {
+            w.error = it
+            return
+        }
+        if (frame.newSize < w.offset) {
+            // The file is shorter than what was read: the host rewrote it. Read it again from the start.
+            w.clear()
+            fetchAgentTranscript()
+            return
+        }
+        w.offset = frame.newSize
+        if (frame.text.isNotEmpty()) {
+            // A reply carries at most 256 KiB: keep reading until caught up.
+            w.append(frame.text)
+            w.idlePolls = 0
+            fetchAgentTranscript()
+            return
+        }
+        if (w.running) w.idlePolls = 0 else w.idlePolls++
+        if (w.idlePolls >= MAX_IDLE_POLLS) {
+            w.idle = true
+            return
+        }
+        arm(SessionTimer.AgentTranscript, TRANSCRIPT_POLL_MS)
+    }
+
+    private fun agentTranscript(): AgentTranscript? {
+        val w = watch ?: return null
+        w.ui?.let { return it }
+        // Committed entries only: a subagent's stream and running tools are not mirrored.
+        val items = w.items ?: agentTranscriptBuilder.committed(w.entries, emptyMap(), w.running).items.also { w.items = it }
+        return AgentTranscript(
+            agentId = w.agentId,
+            items = items,
+            loading = !w.answered && w.error == null && !w.waitingForFile,
+            error = w.error ?: ERR_NO_AGENT_TRANSCRIPT.takeIf { w.waitingForFile },
+        ).also { w.ui = it }
+    }
+
     private fun updateRun(runId: Long, change: (CommandRun) -> CommandRun) {
         val index = runs.indexOfFirst { it.id == runId }
         if (index >= 0) runs[index] = change(runs[index])
@@ -1007,6 +1228,7 @@ internal class SessionReducer(
             loadingModels = modelsReq != null || pickerReqs.values.any { it is PickerQuery.Models || it == PickerQuery.Roles || it == PickerQuery.Levels },
             commandRuns = runs.toList(),
             rewoundPrompt = rewoundPrompt,
+            agentTranscript = agentTranscript(),
         )
     }
 
@@ -1030,6 +1252,24 @@ internal class SessionReducer(
         const val HISTORY_TIMEOUT_MS = 10_000L
         const val MAX_TOASTS = 50
         const val MAX_RUNS = 20
+
+        /** The browser's subagent poll interval (spec 5.2 `transcript`). */
+        const val TRANSCRIPT_POLL_MS = 1_200L
+
+        /** A native guest's `fetch-transcript` reply timeout; then it asks again (spec 4.9). */
+        const val TRANSCRIPT_TIMEOUT_MS = 20_000L
+
+        /** Empty reads of an agent that is not running before polling pauses. */
+        const val MAX_IDLE_POLLS = 4
+
+        /** Newest subagent transcript entries kept in memory. */
+        const val MAX_AGENT_ENTRIES = 500
+
+        const val ERR_NO_AGENT_TRANSCRIPT = "This agent has no transcript yet"
+
+        /** The entry types a transcript renders (spec 5.4); every other line of a subagent file is skipped. */
+        private val AGENT_ENTRY_TYPES =
+            setOf("message", "custom_message", "compaction", "branch_summary", "model_change", "thinking_level_change")
 
         /** The host's rewind builtin; guests type it as its alias `/rewind`. */
         private const val REWIND_COMMAND = "branch"

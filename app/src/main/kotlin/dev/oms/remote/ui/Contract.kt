@@ -40,6 +40,7 @@ fun HomeScreen(
     onDeleteHost: (HostEntry) -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenDemo: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     HomeScreenImpl(
         hosts = hosts,
@@ -53,7 +54,18 @@ fun HomeScreen(
         onDeleteHost = onDeleteHost,
         onRequestNotifications = onRequestNotifications,
         onOpenDemo = onOpenDemo,
+        onOpenSettings = onOpenSettings,
     )
+}
+
+/** The phone's own settings: theme, the relay for short links, notifications. Reads and writes [UiSettings]. */
+@Composable
+fun SettingsScreen(
+    notificationsBlocked: Boolean,
+    onRequestNotifications: () -> Unit,
+    onBack: () -> Unit,
+) {
+    SettingsScreenImpl(notificationsBlocked, onRequestNotifications, onBack)
 }
 
 /**
@@ -69,6 +81,13 @@ fun SessionScreen(
     onRescan: () -> Unit,
 ) {
     SessionScreenImpl(state, actions, onBack, onDisconnect, onRescan)
+}
+
+/** The in-app demo: sample state whose actions are answered on the phone (no relay needed). */
+@Composable
+fun DemoSessionScreen(onBack: () -> Unit, onRescan: () -> Unit) {
+    val demo = androidx.compose.runtime.remember { DemoSession() }
+    SessionScreenImpl(demo.state.value, demo, onBack, onBack, onRescan)
 }
 
 /** Sample state for previews and the in-app demo (no relay needed). */

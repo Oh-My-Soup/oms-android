@@ -170,6 +170,14 @@ data class AgentProgressInfo(
     val cost: Double,
     val durationMs: Long,
     val recentOutput: List<String> = emptyList(),
+    /** `progress.resolvedModel`: the model this subagent runs on, as the host names it. */
+    val model: String? = null,
+    /** The agent definition it runs (`progress.agent`), e.g. `scout`, `task` or `reviewer`. */
+    val agentType: String? = null,
+    /** The `task` tool call that started it (bus `parentToolCallId`); matches [ToolCallView.toolCallId]. */
+    val parentToolCallId: String? = null,
+    val contextTokens: Long? = null,
+    val contextWindow: Long? = null,
 )
 
 data class AgentInfo(
@@ -277,6 +285,19 @@ data class CommandRun(
     val error: String? = null,
 )
 
+/**
+ * A subagent's own conversation, read from its session file while the app watches it
+ * ([RemoteActions.watchAgent]). Only committed entries: a subagent's live stream is not mirrored.
+ */
+data class AgentTranscript(
+    val agentId: String,
+    val items: List<TranscriptItem> = emptyList(),
+    /** True until the host answered the first read. */
+    val loading: Boolean = true,
+    /** A terminal read error from the host (e.g. "no transcript available"); reading stopped. */
+    val error: String? = null,
+)
+
 data class SessionUiState(
     val connection: ConnectionStatus,
     /** Short label for the relay/room, e.g. "laptop.tail1234.ts.net · AbC123…". */
@@ -304,6 +325,8 @@ data class SessionUiState(
     val commandRuns: List<CommandRun> = emptyList(),
     /** Set when a rewind finished; hand it to [RemoteActions.consumeRewoundPrompt] once it is in the composer. */
     val rewoundPrompt: RewoundPrompt? = null,
+    /** The watched subagent's transcript ([RemoteActions.watchAgent]); null when none is watched. */
+    val agentTranscript: AgentTranscript? = null,
 )
 
 enum class AgentCommand { Chat, Kill, Revive }
@@ -363,6 +386,18 @@ interface RemoteActions {
 
     /** The composer took [RewoundPrompt] [id]. */
     fun consumeRewoundPrompt(id: Long) {}
+
+    /**
+     * Follow subagent [agentId]'s transcript in [SessionUiState.agentTranscript], or stop with null.
+     * One agent at a time; watching another replaces it. Works on view-only links too.
+     */
+    fun watchAgent(agentId: String?) {}
+
+    /**
+     * Run a slash command on subagent [agentId] instead of the main session. The host accepts only
+     * `/btw <question>` this way; the answer arrives as a [CommandRun] like any other command.
+     */
+    fun runAgentCommand(agentId: String, text: String) {}
 }
 
 /** One-shot events for notifications. */

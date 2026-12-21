@@ -124,11 +124,15 @@ internal object GuestFrames {
         put("chunks", chunks)
     }
 
-    /** Run a host command; [text] starts with `/`. Answered by `command-output`* and one `command-end`. */
-    fun command(reqId: Long, text: String): JsonObject = buildJsonObject {
+    /**
+     * Run a host command; [text] starts with `/`. Answered by `command-output`* and one `command-end`.
+     * [agentId] asks that subagent instead of the main session (the host accepts only `/btw` so).
+     */
+    fun command(reqId: Long, text: String, agentId: String? = null): JsonObject = buildJsonObject {
         put("t", "command")
         put("reqId", reqId)
         put("text", text)
+        if (agentId != null) put("agentId", agentId)
     }
 
     fun commandCancel(reqId: Long): JsonObject = buildJsonObject {

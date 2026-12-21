@@ -72,6 +72,9 @@ internal class RecordingEffects : SessionEffects {
     val sent = ArrayList<JsonObject>()
     val signals = ArrayList<SessionSignal>()
     val timers = HashMap<SessionTimer, Long>()
+
+    /** The delay each timer was last armed with. */
+    val delays = HashMap<SessionTimer, Long>()
     var shutdown = false
     var reconnects = 0
 
@@ -85,6 +88,7 @@ internal class RecordingEffects : SessionEffects {
 
     override fun schedule(timer: SessionTimer, token: Long, delayMs: Long) {
         timers[timer] = token
+        delays[timer] = delayMs
     }
 
     override fun cancel(timer: SessionTimer) {

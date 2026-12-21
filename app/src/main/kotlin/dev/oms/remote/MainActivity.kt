@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -19,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -29,15 +27,14 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.oms.remote.MainViewModel.Screen
 import dev.oms.remote.notify.Notifications
 import dev.oms.remote.pairing.QrScanner
-import dev.oms.remote.protocol.api.ConnectionStatus
-import dev.oms.remote.protocol.api.Phase
 import dev.oms.remote.protocol.api.RemoteSession
-import dev.oms.remote.protocol.api.SessionUiState
+import dev.oms.remote.ui.DemoSessionScreen
 import dev.oms.remote.ui.HomeScreen
-import dev.oms.remote.ui.NoopActions
 import dev.oms.remote.ui.OmsTheme
 import dev.oms.remote.ui.SessionScreen
-import dev.oms.remote.ui.demoUiState
+import dev.oms.remote.ui.SettingsScreen
+import dev.oms.remote.ui.ThemeMode
+import dev.oms.remote.ui.UiSettings
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -57,6 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        loadUiSettings()
         refreshNotificationState()
 
         lifecycleScope.launch {
@@ -78,6 +76,11 @@ class MainActivity : ComponentActivity() {
                 when {
                     screen == Screen.Session && current != null -> key(current) { SessionRoute(current) }
                     screen == Screen.Demo -> DemoRoute()
+                    screen == Screen.Settings -> SettingsScreen(
+                        notificationsBlocked = notificationsBlocked,
+                        onRequestNotifications = ::requestNotifications,
+                        onBack = viewModel::goHome,
+                    )
                     else -> HomeRoute()
                 }
             }
@@ -120,6 +123,7 @@ class MainActivity : ComponentActivity() {
             onDeleteHost = { host -> viewModel.delete(host.id) },
             onRequestNotifications = ::requestNotifications,
             onOpenDemo = viewModel::openDemo,
+            onOpenSettings = viewModel::openSettings,
         )
     }
 
@@ -137,20 +141,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun DemoRoute() {
-        // Built only when the demo is opened; tolerate a not-yet-implemented demo state.
-        val state = remember {
-            runCatching { demoUiState() }.getOrElse {
-                Log.w(TAG, "Demo state unavailable (${it.javaClass.simpleName})")
-                SessionUiState(connection = ConnectionStatus(Phase.Live), hostLabel = "demo")
-            }
-        }
-        SessionScreen(
-            state = state,
-            actions = NoopActions,
-            onBack = viewModel::goHome,
-            onDisconnect = viewModel::goHome,
-            onRescan = ::startScan,
-        )
+        DemoSessionScreen(onBack = viewModel::goHome, onRescan = ::startScan)
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -174,6 +165,23 @@ class MainActivity : ComponentActivity() {
                 is QrScanner.Outcome.Scanned -> model.onScanned(outcome.text)
                 is QrScanner.Outcome.Error -> model.showLinkError(outcome.message)
                 QrScanner.Outcome.Cancelled -> Unit
+            }
+        }
+    }
+
+    // ---- Phone settings ---------------------------------------------------------------------------
+
+    private fun loadUiSettings() {
+        UiSettings.theme = runCatching { ThemeMode.valueOf(uiPrefs.getString(KEY_THEME, null) ?: "") }
+            .getOrDefault(ThemeMode.System)
+        UiSettings.myRelay = uiPrefs.getString(KEY_MY_RELAY, "").orEmpty()
+        UiSettings.onlyMyRelay = uiPrefs.getBoolean(KEY_ONLY_MY_RELAY, false)
+        val prefs = uiPrefs
+        UiSettings.persist = {
+            prefs.edit {
+                putString(KEY_THEME, UiSettings.theme.name)
+                putString(KEY_MY_RELAY, UiSettings.myRelay.trim())
+                putBoolean(KEY_ONLY_MY_RELAY, UiSettings.onlyMyRelay)
             }
         }
     }
@@ -224,8 +232,10 @@ class MainActivity : ComponentActivity() {
         /** Notification content intents: open the current session. */
         const val ACTION_OPEN_SESSION = "dev.oms.remote.action.OPEN_SESSION"
 
-        private const val TAG = "MainActivity"
         private const val UI_PREFS = "oms_ui"
         private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+        private const val KEY_THEME = "theme"
+        private const val KEY_MY_RELAY = "my_relay"
+        private const val KEY_ONLY_MY_RELAY = "only_my_relay"
     }
 }

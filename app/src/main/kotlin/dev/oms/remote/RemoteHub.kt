@@ -61,12 +61,13 @@ object RemoteHub {
     fun addLink(text: String, name: String): Result<SavedHost> {
         if (text.isBlank()) return failure(appContext.getString(R.string.error_empty_link))
         val link = try {
-            LinkText.extract(text)
+            LinkText.extract(RelayPolicy.expandShortLink(text))
         } catch (e: InvalidCollabLinkException) {
             return Result.failure(e)
         } catch (e: IllegalArgumentException) {
             return failure(appContext.getString(R.string.error_invalid_link), e)
         }
+        RelayPolicy.refusal(link.roomUrl)?.let { return Result.failure(InvalidCollabLinkException(it)) }
         return try {
             Result.success(store.upsert(link, name))
         } catch (e: GeneralSecurityException) {

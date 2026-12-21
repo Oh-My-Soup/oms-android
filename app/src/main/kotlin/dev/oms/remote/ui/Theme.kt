@@ -1,110 +1,196 @@
 package dev.oms.remote.ui
 
-import android.os.Build
+import android.app.Activity
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /*
- * Theme: Material 3 with dynamic color on Android 12+, and a calm slate-blue fallback scheme.
- * Status colors (live / warning / parked) are the only colors defined outside the color scheme.
+ * Theme ("Sober"): a fixed neutral palette (no wallpaper-based dynamic color). Greys carry the
+ * hierarchy and colour only marks state: [OmsColors.accent] is the live green of dots and running
+ * spinners, never a decoration. Primary actions are monochrome: filled with
+ * the text color, like the send button. Material's scheme is derived from [OmsColors] so stock
+ * components (sheets, dialogs, chips, checkboxes) match the custom ones.
+ *
+ * Surfaces step up from the page: page -> raised (composer, user bubble, inline code) ->
+ * sunken (code and tool output) -> elevated (sheets, the pending card, menus). In dark, raised and
+ * elevated are close, so controls on an elevated surface use [OmsColors.raisedOnElevated]. Borders
+ * are 1dp hairlines rather than shadows.
  */
 
-private val LightColors: ColorScheme = lightColorScheme(
-    primary = Color(0xFF3B5BA5),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDAE2FF),
-    onPrimaryContainer = Color(0xFF001946),
-    inversePrimary = Color(0xFFB0C6FF),
-    secondary = Color(0xFF575E71),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFDCE2F9),
-    onSecondaryContainer = Color(0xFF141B2C),
-    tertiary = Color(0xFF2F6A5F),
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFB4EFE1),
-    onTertiaryContainer = Color(0xFF00201B),
-    background = Color(0xFFF9F9FF),
-    onBackground = Color(0xFF1A1B20),
-    surface = Color(0xFFF9F9FF),
-    onSurface = Color(0xFF1A1B20),
-    surfaceVariant = Color(0xFFE1E2EC),
-    onSurfaceVariant = Color(0xFF44464F),
-    surfaceTint = Color(0xFF3B5BA5),
-    inverseSurface = Color(0xFF2F3036),
-    inverseOnSurface = Color(0xFFF0F0F7),
-    error = Color(0xFFBA1A1A),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410002),
-    outline = Color(0xFF757780),
-    outlineVariant = Color(0xFFC5C6D0),
-    scrim = Color(0xFF000000),
-    surfaceBright = Color(0xFFF9F9FF),
-    surfaceDim = Color(0xFFD9D9E0),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF3F3FA),
-    surfaceContainer = Color(0xFFEDEDF4),
-    surfaceContainerHigh = Color(0xFFE7E8EE),
-    surfaceContainerHighest = Color(0xFFE2E2E9),
+/** The app's semantic color tokens. Read them through [OmsStyle.colors]. */
+@Immutable
+internal data class OmsColors(
+    /** Page background behind the transcript and lists. */
+    val page: Color,
+    /** Filled controls on the page: composer, user bubble, inline code, host rows. */
+    val raised: Color,
+    /** A step above [raised]: pressed/selected rows, chips inside raised surfaces. */
+    val raisedHigh: Color,
+    /** Code blocks and tool output. */
+    val sunken: Color,
+    /** Sheets, the pending-request card, menus, dialogs. */
+    val elevated: Color,
+    /** Filled controls (fields, option rows) placed on an [elevated] surface. */
+    val raisedOnElevated: Color,
+    /** Primary text. Also the fill of primary (monochrome) buttons. */
+    val text: Color,
+    /** Secondary text: captions, tool targets, thinking text. */
+    val textMuted: Color,
+    /** Tertiary text: timestamps, tool-step labels, placeholders. */
+    val textFaint: Color,
+    /** Disabled text and inactive decoration (drag handle, timeline rule). */
+    val textDisabled: Color,
+    /** 1dp borders around raised and elevated surfaces. */
+    val hairline: Color,
+    /** Dividers and the step-timeline rule. */
+    val divider: Color,
+    /** Text/icons on a [text]-filled (primary) control. */
+    val onText: Color,
+    /** oms green: live dot, links, selection, running accents. */
+    val accent: Color,
+    /** Tinted container for selected chips and accent badges. */
+    val accentSoft: Color,
+    /** Content on [accentSoft]. */
+    val onAccentSoft: Color,
+    val warn: Color,
+    val warnSoft: Color,
+    val onWarnSoft: Color,
+    val danger: Color,
+    val dangerSoft: Color,
+    val onDangerSoft: Color,
+    /** Snackbar / toast container and its content. */
+    val toast: Color,
+    val onToast: Color,
+    /** Scrim behind sheets and dialogs. */
+    val scrim: Color,
 )
 
-private val DarkColors: ColorScheme = darkColorScheme(
-    primary = Color(0xFFB0C6FF),
-    onPrimary = Color(0xFF0D2F68),
-    primaryContainer = Color(0xFF22448C),
-    onPrimaryContainer = Color(0xFFDAE2FF),
-    inversePrimary = Color(0xFF3B5BA5),
-    secondary = Color(0xFFC0C6DC),
-    onSecondary = Color(0xFF293041),
-    secondaryContainer = Color(0xFF3F4759),
-    onSecondaryContainer = Color(0xFFDCE2F9),
-    tertiary = Color(0xFF98D3C5),
-    onTertiary = Color(0xFF003730),
-    tertiaryContainer = Color(0xFF145147),
-    onTertiaryContainer = Color(0xFFB4EFE1),
-    background = Color(0xFF111318),
-    onBackground = Color(0xFFE2E2E9),
-    surface = Color(0xFF111318),
-    onSurface = Color(0xFFE2E2E9),
-    surfaceVariant = Color(0xFF44464F),
-    onSurfaceVariant = Color(0xFFC5C6D0),
-    surfaceTint = Color(0xFFB0C6FF),
-    inverseSurface = Color(0xFFE2E2E9),
-    inverseOnSurface = Color(0xFF2F3036),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
-    outline = Color(0xFF8F9099),
-    outlineVariant = Color(0xFF44464F),
-    scrim = Color(0xFF000000),
-    surfaceBright = Color(0xFF37393E),
-    surfaceDim = Color(0xFF111318),
-    surfaceContainerLowest = Color(0xFF0C0E13),
-    surfaceContainerLow = Color(0xFF1A1B20),
-    surfaceContainer = Color(0xFF1E1F25),
-    surfaceContainerHigh = Color(0xFF282A2F),
-    surfaceContainerHighest = Color(0xFF33353A),
+// Sober: neutral greys carry the hierarchy (opaque versions of black/white at 88/68/56 % on the page);
+// colour is reserved for state: live green, warn amber, danger red.
+private val LightOms = OmsColors(
+    page = Color(0xFFFFFFFF),
+    raised = Color(0xFFF4F4F5),
+    raisedHigh = Color(0xFFEAEAEC),
+    sunken = Color(0xFFF7F7F8),
+    elevated = Color(0xFFFFFFFF),
+    raisedOnElevated = Color(0xFFF4F4F5),
+    text = Color(0xFF1F1F1F),
+    textMuted = Color(0xFF525252),
+    textFaint = Color(0xFF707070),
+    textDisabled = Color(0xFFADADAD),
+    hairline = Color(0xFFE0E0E0),
+    divider = Color(0xFFE6E6E6),
+    onText = Color(0xFFFFFFFF),
+    accent = Color(0xFF1F9D55),
+    accentSoft = Color(0xFFEDEDEF),
+    onAccentSoft = Color(0xFF1F1F1F),
+    warn = Color(0xFFB86200),
+    warnSoft = Color(0xFFFBF0E1),
+    onWarnSoft = Color(0xFF6B3A06),
+    danger = Color(0xFFC92A2A),
+    dangerSoft = Color(0xFFFBEBEB),
+    onDangerSoft = Color(0xFF8A1C1C),
+    toast = Color(0xFF1F1F21),
+    onToast = Color(0xFFF2F2F3),
+    scrim = Color(0x52000000),
 )
 
-/** Semantic status colors that Material's scheme has no slot for. */
+private val DarkOms = OmsColors(
+    page = Color(0xFF111111),
+    raised = Color(0xFF1D1D1F),
+    raisedHigh = Color(0xFF2A2A2C),
+    sunken = Color(0xFF171718),
+    elevated = Color(0xFF262628),
+    raisedOnElevated = Color(0xFF303032),
+    text = Color(0xFFE3E3E3),
+    textMuted = Color(0xFFB3B3B3),
+    textFaint = Color(0xFF929292),
+    textDisabled = Color(0xFF5A5A5C),
+    hairline = Color(0xFF2F2F31),
+    divider = Color(0xFF2C2C2E),
+    onText = Color(0xFF111111),
+    accent = Color(0xFF3CCF7D),
+    accentSoft = Color(0xFF2A2A2C),
+    onAccentSoft = Color(0xFFE3E3E3),
+    warn = Color(0xFFF0A43A),
+    warnSoft = Color(0xFF34280F),
+    onWarnSoft = Color(0xFFFBDCA0),
+    danger = Color(0xFFFF6B6B),
+    dangerSoft = Color(0xFF3A1A1B),
+    onDangerSoft = Color(0xFFFFC9C9),
+    toast = Color(0xFFEDEDEF),
+    onToast = Color(0xFF151517),
+    scrim = Color(0x8C000000),
+)
+
+private fun schemeFor(c: OmsColors, dark: Boolean): ColorScheme {
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = c.text,
+        onPrimary = c.onText,
+        primaryContainer = c.raised,
+        onPrimaryContainer = c.text,
+        inversePrimary = c.accent,
+        secondary = c.textMuted,
+        onSecondary = c.page,
+        secondaryContainer = c.accentSoft,
+        onSecondaryContainer = c.onAccentSoft,
+        tertiary = c.accent,
+        onTertiary = c.page,
+        tertiaryContainer = c.accentSoft,
+        onTertiaryContainer = c.onAccentSoft,
+        background = c.page,
+        onBackground = c.text,
+        surface = c.page,
+        onSurface = c.text,
+        surfaceVariant = c.raised,
+        onSurfaceVariant = c.textMuted,
+        surfaceTint = Color.Transparent,
+        inverseSurface = c.toast,
+        inverseOnSurface = c.onToast,
+        error = c.danger,
+        onError = c.page,
+        errorContainer = c.dangerSoft,
+        onErrorContainer = c.onDangerSoft,
+        outline = c.textDisabled,
+        outlineVariant = c.hairline,
+        scrim = Color.Black,
+        surfaceBright = c.elevated,
+        surfaceDim = c.page,
+        surfaceContainerLowest = c.page,
+        surfaceContainerLow = c.elevated,
+        surfaceContainer = c.raised,
+        surfaceContainerHigh = c.raisedHigh,
+        surfaceContainerHighest = c.raisedHigh,
+    )
+}
+
+private val LightScheme = schemeFor(LightOms, dark = false)
+private val DarkScheme = schemeFor(DarkOms, dark = true)
+
+/** Semantic status colors (kept as their own type: many screens use them). */
 @Immutable
 internal data class StatusColors(
     /** Connected / done / running agent. */
@@ -117,66 +203,169 @@ internal data class StatusColors(
     val parked: Color,
 )
 
-private val LightStatus = StatusColors(
-    live = Color(0xFF2E7D32),
-    warn = Color(0xFFA15C00),
-    warnContainer = Color(0xFFFFE2C2),
-    onWarnContainer = Color(0xFF3A2200),
-    parked = Color(0xFF85878F),
+private fun statusFor(c: OmsColors) = StatusColors(
+    live = c.accent,
+    warn = c.warn,
+    warnContainer = c.warnSoft,
+    onWarnContainer = c.onWarnSoft,
+    parked = c.textFaint,
 )
 
-private val DarkStatus = StatusColors(
-    live = Color(0xFF7DD58C),
-    warn = Color(0xFFFFB866),
-    warnContainer = Color(0xFF4D3100),
-    onWarnContainer = Color(0xFFFFDDB8),
-    parked = Color(0xFF8F9099),
-)
+private val LightStatus = statusFor(LightOms)
+private val DarkStatus = statusFor(DarkOms)
 
 internal val LocalStatusColors = staticCompositionLocalOf { LightStatus }
+internal val LocalOmsColors = staticCompositionLocalOf { LightOms }
 
-/** Theme extras: status colors and monospace text styles. */
+/** Corner radii. Pills use CircleShape. */
+internal object OmsRadius {
+    /** Badges, small tags. */
+    val xs = 6.dp
+    /** Inline chips, tool icons. */
+    val sm = 10.dp
+    /** Code blocks, tool output, option rows. */
+    val md = 14.dp
+    /** Cards: host rows, agent cards, command output. */
+    val lg = 20.dp
+    /** The composer and the pending-request card. */
+    val xl = 26.dp
+    /** Sheet top corners. */
+    val sheet = 28.dp
+}
+
+internal object OmsShapes {
+    val xs = RoundedCornerShape(OmsRadius.xs)
+    val sm = RoundedCornerShape(OmsRadius.sm)
+    val md = RoundedCornerShape(OmsRadius.md)
+    val lg = RoundedCornerShape(OmsRadius.lg)
+    val xl = RoundedCornerShape(OmsRadius.xl)
+    val sheet = RoundedCornerShape(topStart = OmsRadius.sheet, topEnd = OmsRadius.sheet)
+
+    /** User bubble: rounded, with a small tail corner at the bottom end. */
+    val userBubble = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+}
+
+/** Monospace family for code, paths and tool output. */
+internal val MonoFamily: FontFamily = FontFamily.Monospace
+
+private val BaseType = Typography()
+
+/** Material type scale without the default tracking on body/label text, and firmer titles. */
+private val OmsTypography = Typography(
+    displayLarge = BaseType.displayLarge,
+    displayMedium = BaseType.displayMedium,
+    displaySmall = BaseType.displaySmall,
+    headlineLarge = BaseType.headlineLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+    headlineMedium = BaseType.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
+    headlineSmall = BaseType.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleLarge = BaseType.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp),
+    titleMedium = BaseType.titleMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    titleSmall = BaseType.titleSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    bodyLarge = BaseType.bodyLarge.copy(letterSpacing = 0.sp),
+    bodyMedium = BaseType.bodyMedium.copy(letterSpacing = 0.sp),
+    bodySmall = BaseType.bodySmall.copy(letterSpacing = 0.sp),
+    labelLarge = BaseType.labelLarge.copy(letterSpacing = 0.sp),
+    labelMedium = BaseType.labelMedium.copy(letterSpacing = 0.sp),
+    labelSmall = BaseType.labelSmall.copy(letterSpacing = 0.2.sp),
+)
+
+private val OmsMaterialShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(OmsRadius.lg),
+    extraLarge = RoundedCornerShape(OmsRadius.sheet),
+)
+
+/** Theme extras: semantic colors, status colors and the app's text styles. */
 internal object OmsStyle {
+    val colors: OmsColors
+        @Composable @ReadOnlyComposable get() = LocalOmsColors.current
+
     val status: StatusColors
         @Composable @ReadOnlyComposable get() = LocalStatusColors.current
 
-    /** Tool output, args JSON, approval bodies. */
-    val mono: TextStyle
-        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-        )
-
-    /** One-line summaries in tool cards. */
-    val monoSmall: TextStyle
-        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-        )
-
-    /** Transcript body text (slightly denser than bodyLarge). */
+    /** Transcript prose: assistant markdown and user prompts. */
     val body: TextStyle
         @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodyLarge.copy(
-            fontSize = 15.sp,
+            fontSize = 16.sp,
+            lineHeight = 25.sp,
+            letterSpacing = 0.sp,
+        )
+
+    /** Thinking text and other secondary prose. */
+    val bodySmall: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 14.sp,
             lineHeight = 22.sp,
+            letterSpacing = 0.sp,
+        )
+
+    /** One-line labels: tool-step titles, group headers, thinking header. */
+    val label: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.sp,
+        )
+
+    /** Small captions: timestamps, hints, tool intents. */
+    val caption: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.sp,
+        )
+
+    /** Code blocks, tool output, args JSON, approval bodies. */
+    val mono: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodySmall.copy(
+            fontFamily = MonoFamily,
+            fontSize = 12.5.sp,
+            lineHeight = 19.sp,
+            letterSpacing = 0.sp,
+        )
+
+    /** One-line paths and commands next to labels. */
+    val monoSmall: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodySmall.copy(
+            fontFamily = MonoFamily,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.sp,
         )
 }
 
 @Composable
 internal fun OmsThemeImpl(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val scheme = remember(dark, context) {
-        when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            dark -> DarkColors
-            else -> LightColors
+    val dark = when (UiSettings.theme) {
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+        ThemeMode.System -> isSystemInDarkTheme()
+    }
+    val colors = if (dark) DarkOms else LightOms
+    val selection = TextSelectionColors(handleColor = colors.text, backgroundColor = colors.text.copy(alpha = 0.18f))
+    // The bar icons follow the app's theme, which can differ from the phone's (Settings → Theme).
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
         }
     }
-    CompositionLocalProvider(LocalStatusColors provides if (dark) DarkStatus else LightStatus) {
-        MaterialTheme(colorScheme = scheme, typography = Typography(), content = content)
+    CompositionLocalProvider(
+        LocalOmsColors provides colors,
+        LocalStatusColors provides if (dark) DarkStatus else LightStatus,
+    ) {
+        MaterialTheme(
+            colorScheme = if (dark) DarkScheme else LightScheme,
+            typography = OmsTypography,
+            shapes = OmsMaterialShapes,
+        ) {
+            CompositionLocalProvider(LocalTextSelectionColors provides selection, content = content)
+        }
     }
 }

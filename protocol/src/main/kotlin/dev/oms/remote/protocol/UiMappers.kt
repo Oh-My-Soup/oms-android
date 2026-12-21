@@ -56,7 +56,10 @@ internal object UiMappers {
         )
     }
 
-    /** An `AgentSnapshot` (spec 5.7) merged with its latest bus progress (spec 5.8). */
+    /**
+     * An `AgentSnapshot` (spec 5.7) merged with its latest bus progress (spec 5.8). [progress] gives
+     * the whole `task:subagent:progress` payload (`data`), whose `progress` object holds the numbers.
+     */
     fun agent(agent: JsonObject, progress: (String) -> JsonObject?): AgentInfo? {
         val id = agent.str("id") ?: return null
         return AgentInfo(
@@ -71,17 +74,26 @@ internal object UiMappers {
         )
     }
 
-    private fun progress(p: JsonObject) = AgentProgressInfo(
-        task = p.str("task"),
-        status = p.str("status") ?: "running",
-        currentTool = p.str("currentTool"),
-        lastIntent = p.str("lastIntent"),
-        toolCount = p.int("toolCount") ?: 0,
-        tokens = p.long("tokens") ?: 0,
-        cost = p.double("cost") ?: 0.0,
-        durationMs = p.long("durationMs") ?: 0,
-        recentOutput = p.arr("recentOutput").orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content },
-    )
+    /** `parentToolCallId` sits on the bus payload itself, next to `progress`, not inside it. */
+    private fun progress(data: JsonObject): AgentProgressInfo? {
+        val p = data.obj("progress") ?: return null
+        return AgentProgressInfo(
+            task = p.str("task"),
+            status = p.str("status") ?: "running",
+            currentTool = p.str("currentTool"),
+            lastIntent = p.str("lastIntent"),
+            toolCount = p.int("toolCount") ?: 0,
+            tokens = p.long("tokens") ?: 0,
+            cost = p.double("cost") ?: 0.0,
+            durationMs = p.long("durationMs") ?: 0,
+            recentOutput = p.arr("recentOutput").orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content },
+            model = p.str("resolvedModel")?.takeIf(String::isNotBlank),
+            agentType = (p.str("agent") ?: data.str("agent"))?.takeIf(String::isNotBlank),
+            parentToolCallId = data.str("parentToolCallId"),
+            contextTokens = p.long("contextTokens"),
+            contextWindow = p.long("contextWindow"),
+        )
+    }
 
     /** A `CollabUiRequest` (spec 7.1); null for unknown kinds or a missing reqId. */
     fun request(json: JsonObject): PendingRequest? {

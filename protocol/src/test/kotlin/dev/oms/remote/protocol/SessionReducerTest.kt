@@ -9,6 +9,7 @@ import dev.oms.remote.protocol.api.SessionSignal
 import dev.oms.remote.protocol.api.ToastLevel
 import dev.oms.remote.protocol.api.ToolStatus
 import dev.oms.remote.protocol.api.TranscriptItem
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -741,5 +742,313 @@ class SessionReducerTest {
         r.feed("""{"t":"state","state":${state(false)}}""")
         assertTrue(effects.signals.none { it is SessionSignal.RequestResolved })
         assertEquals(1, effects.signals.count { it is SessionSignal.NeedsInput })
+    }
+
+    // ── Subagents: progress, transcripts, commands ──────────────────────────────────────────
+
+    private fun subagent(id: String = "0-Explore", name: String = "Explore", status: String = "running", hasFile: Boolean = true) =
+        """{"id":"$id","displayName":"$name","kind":"sub","parentId":"Main","status":"$status","hasSessionFile":$hasFile,"createdAt":1,"lastActivity":2}"""
+
+    private fun roster(vararg agents: String = arrayOf(subagent())) = """{"t":"agents","agents":[${agents.joinToString(",")}]}"""
+
+    private fun fetches() = effects.sent.filter { it.str("t") == "fetch-transcript" }
+
+    private fun lastFetchReqId(): Long = assertNotNull(fetches().last().long("reqId"))
+
+    /** A `transcript` reply: [lines] are whole JSONL lines of the subagent's session file. */
+    private fun transcript(reqId: Long, newSize: Long, lines: List<String> = emptyList(), error: String? = null): String {
+        val text = lines.joinToString("") { "$it\n" }
+        val err = error?.let { ""","error":${encodeJson(JsonPrimitive(it))}""" }.orEmpty()
+        return """{"t":"transcript","reqId":$reqId,"text":${encodeJson(JsonPrimitive(text))},"newSize":$newSize$err}"""
+    }
+
+    private fun fireAgentTimer(r: SessionReducer) =
+        r.onTimer(SessionTimer.AgentTranscript, assertNotNull(effects.timers[SessionTimer.AgentTranscript], "no transcript timer armed"))
+
+    private fun agentKeys(r: SessionReducer) = assertNotNull(r.uiState().agentTranscript).items.map { it.key }
+
+    @Test
+    fun agentProgressCarriesModelTypeContextAndTheTaskCallThatStartedIt() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster())
+        r.feed(
+            """{"t":"bus","channel":"task:subagent:progress","data":{"index":0,"agent":"scout","agentSource":"bundled","task":"scan",""" +
+                """"parentToolCallId":"call_task_1","progress":{"index":0,"id":"0-Explore","agent":"scout","status":"running","task":"scan",""" +
+                """"recentTools":[],"recentOutput":[],"toolCount":1,"requests":1,"tokens":10,"contextTokens":41234,"contextWindow":200000,""" +
+                """"cost":0,"durationMs":5,"resolvedModel":"anthropic/claude-x"}}}""",
+        )
+        val progress = assertNotNull(r.uiState().agents.single().progress)
+        assertEquals("anthropic/claude-x", progress.model)
+        assertEquals("scout", progress.agentType)
+        assertEquals("call_task_1", progress.parentToolCallId, "read from the payload, beside `progress`")
+        assertEquals(41234L, progress.contextTokens)
+        assertEquals(200000L, progress.contextWindow)
+        assertEquals(1, progress.toolCount)
+    }
+
+    @Test
+    fun watchAgentReadsTheSubagentFileByByteOffsetOnAViewOnlyLink() {
+        val r = reducer(writable = false)
+        r.feed(welcome(entryCount = 0, readOnly = true), roster())
+        r.watchAgent("0-Explore")
+        val first = fetches().single()
+        assertEquals(Fixtures.json("""{"t":"fetch-transcript","reqId":${first.long("reqId")},"agentId":"0-Explore","fromByte":0}"""), first)
+        assertEquals(SessionReducer.TRANSCRIPT_TIMEOUT_MS, effects.delays[SessionTimer.AgentTranscript])
+        val opening = assertNotNull(r.uiState().agentTranscript)
+        assertEquals("0-Explore", opening.agentId)
+        assertTrue(opening.loading)
+        assertTrue(opening.items.isEmpty())
+
+        val toolResult =
+            """{"type":"message","id":"a3","parentId":"a2","timestamp":"t","message":{"role":"toolResult","toolCallId":"c1","toolName":"grep",""" +
+                """"content":[{"type":"text","text":"3 matches"}],"isError":false}}"""
+        r.feed(
+            transcript(
+                lastFetchReqId(),
+                newSize = 4096,
+                lines = listOf(
+                    """{"type":"title","v":1,"title":"Explore","pad":"  "}""",
+                    """{"type":"session","version":3,"id":"s-sub","timestamp":"t","cwd":"/w"}""",
+                    """{"type":"session_init","id":"i1","parentId":null,"timestamp":"t","agent":"scout","task":"scan"}""",
+                    """{"type":"model_change","id":"a0","parentId":null,"timestamp":"t","model":"anthropic/claude-x"}""",
+                    user("a1", "Complete the assignment"),
+                    assistant(
+                        "a2",
+                        """[{"type":"text","text":"Looking"},{"type":"toolCall","id":"c1","name":"grep","arguments":{"pattern":"TODO","i":"find todos"}}]""",
+                        stop = "toolUse",
+                    ),
+                    toolResult,
+                    "not json {",
+                    assistant("a4", """[{"type":"text","text":"Found 3"}]"""),
+                ),
+            ),
+        )
+        val read = assertNotNull(r.uiState().agentTranscript)
+        assertFalse(read.loading)
+        assertNull(read.error)
+        assertEquals(listOf("a0", "a1", "a2", "a4"), read.items.map { it.key })
+        assertEquals(TranscriptItem.Marker("a0", MarkerKind.ModelChange, "model → anthropic/claude-x"), read.items[0])
+        assertEquals(TranscriptItem.User("a1", "Complete the assignment"), read.items[1])
+        val turn = assertIs<TranscriptItem.Assistant>(read.items[2])
+        assertEquals(AssistantBlock.Text("Looking"), turn.blocks[0])
+        val grep = assertIs<AssistantBlock.Tool>(turn.blocks[1]).call
+        assertEquals("find todos", grep.intent)
+        assertEquals(ToolStatus.Done, grep.status)
+        assertEquals("3 matches", grep.output)
+        assertEquals(listOf(AssistantBlock.Text("Found 3")), assertIs<TranscriptItem.Assistant>(read.items[3]).blocks)
+
+        // The reply had text: read on at once, from newSize (a byte offset, not the text's length).
+        assertEquals(2, fetches().size)
+        assertEquals(4096L, fetches().last().long("fromByte"))
+        r.feed(transcript(lastFetchReqId(), newSize = 4096))
+        assertEquals(2, fetches().size, "caught up: the next read waits for the poll")
+        assertEquals(SessionReducer.TRANSCRIPT_POLL_MS, effects.delays[SessionTimer.AgentTranscript])
+        fireAgentTimer(r)
+        assertEquals(4096L, fetches().last().long("fromByte"))
+        r.feed(transcript(lastFetchReqId(), newSize = 4300, lines = listOf(assistant("a5", """[{"type":"text","text":"Done"}]"""))))
+        assertEquals(listOf("a0", "a1", "a2", "a4", "a5"), agentKeys(r))
+        assertEquals(4300L, fetches().last().long("fromByte"))
+        assertTrue(effects.sent.none { it.str("t") == "command" || it.str("t") == "agent-cmd" })
+    }
+
+    @Test
+    fun agentTranscriptPollingPausesAfterFourEmptyReadsOfAnAgentThatIsNotRunning() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster())
+        r.watchAgent("0-Explore")
+        r.feed(transcript(lastFetchReqId(), newSize = 100, lines = listOf(user("a1", "task"))))
+        r.feed(transcript(lastFetchReqId(), newSize = 100))
+        repeat(6) {
+            fireAgentTimer(r)
+            r.feed(transcript(lastFetchReqId(), newSize = 100))
+        }
+        assertEquals(8, fetches().size, "a running agent is polled however long it stays quiet")
+        assertNotNull(effects.timers[SessionTimer.AgentTranscript])
+
+        r.feed(roster(subagent(status = "idle")))
+        repeat(4) {
+            fireAgentTimer(r)
+            r.feed(transcript(lastFetchReqId(), newSize = 100))
+        }
+        assertEquals(12, fetches().size)
+        assertNull(effects.timers[SessionTimer.AgentTranscript], "four empty reads of an idle agent pause polling")
+        r.feed(roster(subagent(status = "idle")))
+        assertEquals(12, fetches().size)
+
+        r.feed(roster(subagent(status = "running")))
+        assertEquals(13, fetches().size, "running again resumes at once")
+        assertEquals(100L, fetches().last().long("fromByte"))
+
+        // Paused again, asking to watch the same agent resumes too.
+        r.feed(roster(subagent(status = "parked")))
+        r.feed(transcript(lastFetchReqId(), newSize = 100))
+        repeat(3) {
+            fireAgentTimer(r)
+            r.feed(transcript(lastFetchReqId(), newSize = 100))
+        }
+        assertEquals(16, fetches().size)
+        assertNull(effects.timers[SessionTimer.AgentTranscript])
+        r.watchAgent("0-Explore")
+        assertEquals(17, fetches().size)
+        r.watchAgent("0-Explore")
+        assertEquals(17, fetches().size, "while reading, asking again changes nothing")
+        assertEquals(listOf("a1"), agentKeys(r))
+    }
+
+    @Test
+    fun agentTranscriptRetriesATimedOutReadIgnoresStaleRepliesAndStopsOnAnError() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster())
+        r.watchAgent("0-Explore")
+        val first = lastFetchReqId()
+        r.feed(transcript(first + 100, newSize = 50, lines = listOf(user("x1", "not ours"))))
+        assertTrue(assertNotNull(r.uiState().agentTranscript).loading)
+        assertTrue(agentKeys(r).isEmpty(), "a reply to another request is ignored")
+
+        fireAgentTimer(r) // 20 s without a reply
+        assertEquals(2, fetches().size)
+        val retry = lastFetchReqId()
+        assertTrue(retry != first)
+        assertEquals(0L, fetches().last().long("fromByte"))
+        r.feed(transcript(first, newSize = 50, lines = listOf(user("x1", "late"))))
+        assertTrue(agentKeys(r).isEmpty(), "the timed-out read's late reply is dropped")
+
+        r.feed(transcript(retry, newSize = 0, error = "no transcript available"))
+        val failed = assertNotNull(r.uiState().agentTranscript)
+        assertEquals("no transcript available", failed.error)
+        assertFalse(failed.loading)
+        assertNull(effects.timers[SessionTimer.AgentTranscript], "an error is terminal")
+        r.feed(roster(subagent(status = "idle")), roster(subagent(status = "running")))
+        assertEquals(2, fetches().size)
+
+        // Asking again tries once more.
+        r.watchAgent("0-Explore")
+        assertEquals(3, fetches().size)
+        assertNull(r.uiState().agentTranscript?.error)
+    }
+
+    @Test
+    fun switchingTheWatchedAgentStartsOverAndNullStops() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster(subagent(), subagent(id = "1-Review", name = "Review")))
+        r.watchAgent("0-Explore")
+        r.feed(transcript(lastFetchReqId(), newSize = 200, lines = listOf(user("a1", "explore"))))
+        val exploreRead = lastFetchReqId()
+
+        r.watchAgent("1-Review")
+        val review = fetches().last()
+        assertEquals("1-Review", review.str("agentId"))
+        assertEquals(0L, review.long("fromByte"))
+        val switched = assertNotNull(r.uiState().agentTranscript)
+        assertEquals("1-Review", switched.agentId)
+        assertTrue(switched.loading)
+        assertTrue(switched.items.isEmpty())
+        r.feed(transcript(exploreRead, newSize = 400, lines = listOf(user("a2", "late explore"))))
+        assertTrue(agentKeys(r).isEmpty())
+        r.feed(transcript(assertNotNull(review.long("reqId")), newSize = 90, lines = listOf(user("b1", "review"))))
+        assertEquals(listOf("b1"), agentKeys(r))
+
+        val sent = fetches().size
+        r.watchAgent(null)
+        assertNull(r.uiState().agentTranscript)
+        assertNull(effects.timers[SessionTimer.AgentTranscript])
+        r.feed(transcript(lastFetchReqId(), newSize = 180, lines = listOf(user("b2", "after"))))
+        assertNull(r.uiState().agentTranscript)
+        assertEquals(sent, fetches().size)
+    }
+
+    @Test
+    fun anAgentWithoutASessionFileIsReadOnceItHasOne() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster(subagent(hasFile = false)))
+        r.watchAgent("0-Explore")
+        assertTrue(fetches().isEmpty())
+        val waiting = assertNotNull(r.uiState().agentTranscript)
+        assertEquals(SessionReducer.ERR_NO_AGENT_TRANSCRIPT, waiting.error)
+        assertFalse(waiting.loading)
+
+        r.feed(roster(subagent(hasFile = true)))
+        assertEquals(0L, fetches().single().long("fromByte"))
+        val reading = assertNotNull(r.uiState().agentTranscript)
+        assertNull(reading.error)
+        assertTrue(reading.loading)
+    }
+
+    @Test
+    fun agentTranscriptWaitsForTheLiveSessionAndReadsOnAfterAReconnect() {
+        val r = reducer()
+        r.watchAgent("0-Explore")
+        r.feed(welcome(entryCount = 1), roster())
+        assertTrue(fetches().isEmpty(), "nothing is sent before the session is live")
+        r.feed(chunk(true, user("e1", "a")))
+        assertEquals(0L, fetches().single().long("fromByte"))
+        r.feed(transcript(lastFetchReqId(), newSize = 300, lines = listOf(user("a1", "task"))))
+        val lost = lastFetchReqId()
+        assertEquals(300L, fetches().last().long("fromByte"))
+
+        r.onSocketLost("gone")
+        assertNull(effects.timers[SessionTimer.AgentTranscript])
+        r.feed(transcript(lost, newSize = 600, lines = listOf(user("a2", "sent on the old socket"))))
+        r.onSocketOpen()
+        r.feed(welcome(entryCount = 0))
+        assertEquals(3, fetches().size, "the read lost with the socket is asked again once live")
+        assertEquals(300L, fetches().last().long("fromByte"))
+        assertTrue(lastFetchReqId() > lost)
+        assertEquals(listOf("a1"), agentKeys(r), "entries survive the reconnect")
+    }
+
+    @Test
+    fun aWatchedTranscriptKeepsTheNewestEntriesAndRereadsARewrittenFile() {
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster())
+        r.watchAgent("0-Explore")
+        r.feed(transcript(lastFetchReqId(), newSize = 9000, lines = (1..520).map { user("a$it", "m$it") }))
+        val kept = agentKeys(r)
+        assertEquals(SessionReducer.MAX_AGENT_ENTRIES, kept.size)
+        assertEquals("a21", kept.first())
+        assertEquals("a520", kept.last())
+
+        // An entry already held adds no second row.
+        r.feed(transcript(lastFetchReqId(), newSize = 9100, lines = listOf(user("a520", "m520"), user("a521", "m521"))))
+        assertEquals(SessionReducer.MAX_AGENT_ENTRIES, agentKeys(r).size)
+        assertEquals("a521", agentKeys(r).last())
+
+        // A file shorter than what was read was rewritten: start over from its first byte.
+        r.feed(transcript(lastFetchReqId(), newSize = 40))
+        assertTrue(agentKeys(r).isEmpty())
+        assertEquals(0L, fetches().last().long("fromByte"))
+    }
+
+    @Test
+    fun agentCommandsCarryTheAgentIdAndSettleLikeAnyCommand() {
+        val viewer = reducer(writable = false)
+        viewer.feed(welcome(entryCount = 0, readOnly = true), roster())
+        viewer.runAgentCommand("0-Explore", "/btw status?")
+        assertTrue(effects.sent.none { it.str("t") == "command" })
+        assertTrue(viewer.uiState().commandRuns.isEmpty())
+
+        val r = reducer()
+        r.feed(welcome(entryCount = 0), roster())
+        effects.sent.clear()
+        r.runAgentCommand("0-Explore", "  /btw what are you stuck on? ")
+        val sent = effects.sent.single()
+        val reqId = sent.long("reqId")
+        assertEquals(Fixtures.json("""{"t":"command","reqId":$reqId,"text":"/btw what are you stuck on?","agentId":"0-Explore"}"""), sent)
+        val run = r.uiState().commandRuns.single()
+        assertEquals("/btw what are you stuck on? · Explore", run.label)
+        assertEquals(CommandRunStatus.Running, run.status)
+
+        r.feed(
+            """{"t":"command-output","reqId":$reqId,"text":"Waiting on"}""",
+            """{"t":"command-output","reqId":$reqId,"text":" the build","delta":true}""",
+            """{"t":"command-end","reqId":$reqId,"status":"done"}""",
+        )
+        val done = r.uiState().commandRuns.single()
+        assertEquals(CommandRunStatus.Done, done.status)
+        assertEquals("Waiting on the build", done.output)
+
+        // An agent missing from the roster is labelled by its id.
+        r.runAgentCommand("9-Gone", "/btw hi")
+        assertEquals("/btw hi · 9-Gone", r.uiState().commandRuns.last().label)
     }
 }

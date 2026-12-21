@@ -1,17 +1,21 @@
 package dev.oms.remote.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -27,7 +31,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -37,6 +40,8 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Visibility
@@ -51,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -63,7 +69,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +82,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +92,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.oms.remote.protocol.api.AgentCommand
+import dev.oms.remote.protocol.api.AgentInfo
+import dev.oms.remote.protocol.api.AgentTranscript
 import dev.oms.remote.protocol.api.ConnectionStatus
 import dev.oms.remote.protocol.api.PendingRequest
 import dev.oms.remote.protocol.api.Phase
@@ -91,11 +104,14 @@ import dev.oms.remote.protocol.api.SessionUiState
 import dev.oms.remote.protocol.api.Toast
 import dev.oms.remote.protocol.api.ToastLevel
 import dev.oms.remote.protocol.api.TranscriptItem
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** Bare commands that open the model/thinking picker on the computer; the app opens its own sheet instead. */
 private val PickerCommands = setOf("/model", "/models", "/switch", "/effort")
+
+/** Commands a subagent's chat runs on that agent (oh-my-soup hosts with per-agent model control; older ones take only /btw). */
+private val AgentPanelCommands = setOf("btw", "model", "models", "switch", "effort")
 
 /** Characters of the prompt the rewind confirmation quotes. */
 private const val RewindPreviewChars = 160
@@ -130,14 +146,42 @@ internal fun SessionScreenImpl(
     var showAgents by rememberSaveable { mutableStateOf(false) }
     var showCommands by rememberSaveable { mutableStateOf(false) }
     var showModels by rememberSaveable { mutableStateOf(false) }
+    // The model sheet for the focused subagent: picks go to that agent only.
+    var showAgentModels by rememberSaveable { mutableStateOf(false) }
     // The prompt whose "Rewind to here" waits for confirmation.
     var confirmRewind by remember { mutableStateOf<TranscriptItem.User?>(null) }
-    var draftValue by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+
+    // The subagent whose chat is open (null = Main). Its transcript streams in while it is focused.
+    var focusId by rememberSaveable { mutableStateOf<String?>(null) }
+    val focused = focusId?.let { id -> agents.firstOrNull { it.id == id && it.kind != "main" } }
+    LaunchedEffect(focusId, agents) {
+        // The agent list is known and the focused agent left it: back to Main.
+        if (focusId != null && agents.isNotEmpty() && focused == null) focusId = null
+    }
+    DisposableEffect(focusId) {
+        actions.watchAgent(focusId)
+        onDispose { actions.watchAgent(null) }
+    }
+    BackHandler(enabled = focusId != null) { focusId = null }
+    val focusAgent: (String?) -> Unit = { id ->
+        focusId = id
+        showAgents = false
+    }
+
+    // One draft for Main, one per subagent.
+    var mainDraft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val agentDrafts = remember { mutableStateMapOf<String, TextFieldValue>() }
+    val draftValue = focusId?.let { agentDrafts[it] } ?: if (focusId == null) mainDraft else TextFieldValue("")
+    val setDraftValue: (TextFieldValue) -> Unit = { v ->
+        val id = focusId
+        if (id != null) agentDrafts[id] = v else mainDraft = v
+    }
     val draft = draftValue.text
-    val setDraft: (String) -> Unit = { draftValue = TextFieldValue(it, selection = TextRange(it.length)) }
+    val setDraft: (String) -> Unit = { setDraftValue(TextFieldValue(it, selection = TextRange(it.length))) }
     val controls = state.controls
     val commands = rememberEqual(state.commands)
     val isCommandDraft = controls.commands && draft.trimStart().startsWith("/")
+    var composerFocused by remember { mutableStateOf(false) }
     // The host completes a command's argument (`/switch @sm` → model selectors) from its own completers.
     LaunchedEffect(draft, isCommandDraft) {
         if (!isCommandDraft) return@LaunchedEffect
@@ -145,10 +189,15 @@ internal fun SessionScreenImpl(
         actions.complete(draft)
     }
     val completions = state.completions
-    val suggestions = remember(draft, commands, controls.commands, completions) {
+    val inAgent = focusId != null
+    val suggestions = remember(draft, commands, controls.commands, completions, inAgent) {
         val hostCompletions = completions?.takeIf { it.text == draft }?.items.orEmpty()
         when {
             !controls.commands -> emptyList()
+            // A subagent's chat runs /btw and the agent's own /model, /switch and /effort.
+            inAgent && hostCompletions.isNotEmpty() && draft.substringBefore(' ').removePrefix("/") in AgentPanelCommands ->
+                argumentSuggestions(draft, hostCompletions)
+            inAgent -> commands?.let { all -> slashSuggestions(draft, all.filter { it.name in AgentPanelCommands }) }.orEmpty()
             hostCompletions.isNotEmpty() -> argumentSuggestions(draft, hostCompletions)
             commands != null -> slashSuggestions(draft, commands)
             else -> emptyList()
@@ -199,29 +248,66 @@ internal fun SessionScreenImpl(
     val firstRequest = pending.firstOrNull()
     val ghost = if (firstRequest == null) answered else null
     val panelRequest = firstRequest ?: ghost
+    // A request that comes to the head of the queue while the user is typing waits behind a notice
+    // instead of taking the composer (and the keyboard) away; "Review" brings it up. Decided here,
+    // in composition, so the panel never replaces the field for even one frame.
+    var headReqId by rememberSaveable { mutableStateOf<Long?>(null) }
+    if (firstRequest?.reqId != headReqId) {
+        if (firstRequest != null && (composerFocused || draft.isNotBlank())) composeForReq = firstRequest.reqId
+        headReqId = firstRequest?.reqId
+    }
     val composing = firstRequest != null && composeForReq == firstRequest.reqId
 
-    val runningSubagents = agents.count { it.kind == "sub" && it.status == "running" }
+    val subagents = agents.count { it.kind != "main" }
+    val runningSubagents = agents.count { it.kind != "main" && it.status == "running" }
     val lastItem = state.items.lastOrNull()
     val showWorking = isStreaming && !(lastItem is TranscriptItem.Assistant && lastItem.streaming)
+    val agentLinks = remember(agents) { agentLinksOf(agents) { id -> focusId = id } }
+
+    // The focused subagent's chat.
+    val agentTx = state.agentTranscript?.takeIf { it.agentId == focusId }
+    val agentRunning = focused?.status == "running"
+    val agentLast = agentTx?.items?.lastOrNull()
+    val agentWorking = agentRunning && !(agentLast is TranscriptItem.Assistant && agentLast.streaming)
+    // The composer's model chip: "Claude Opus 4.5 · high".
+    val modelLabel = header?.let { h ->
+        (h.modelName ?: h.modelId)?.let { name ->
+            listOfNotNull(name, h.thinkingLevel?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        }
+    }
 
     Scaffold(
         topBar = {
-            SessionTopBar(
-                header = header,
-                hostLabel = state.hostLabel,
-                connection = connection,
-                readOnly = state.readOnly,
-                runningSubagents = runningSubagents,
-                agentCount = agents.size,
-                onBack = onBack,
-                onAgents = { showAgents = true },
-                onDisconnect = onDisconnect,
-                onModels = if (writable) ({ showModels = true }) else null,
-                onCommands = if (writable && controls.commands) ({ showCommands = true }) else null,
-            )
+            if (focusId != null) {
+                AgentTopBar(
+                    agentId = focusId!!,
+                    agent = focused,
+                    connection = connection,
+                    controlsEnabled = writable,
+                    runningSubagents = runningSubagents,
+                    subagents = subagents,
+                    onMain = { focusId = null },
+                    onAgents = { showAgents = true },
+                    onCommand = { command -> focused?.let { actions.agentCommand(it.id, command, null) } },
+                    onAskAside = if (writable && controls.commands) ({ setDraft("/btw ") }) else null,
+                )
+            } else {
+                SessionTopBar(
+                    header = header,
+                    hostLabel = state.hostLabel,
+                    connection = connection,
+                    readOnly = state.readOnly,
+                    runningSubagents = runningSubagents,
+                    subagents = subagents,
+                    onBack = onBack,
+                    onAgents = { showAgents = true },
+                    onDisconnect = onDisconnect,
+                    onModels = if (writable) ({ showModels = true }) else null,
+                    onCommands = if (writable && controls.commands) ({ showCommands = true }) else null,
+                )
+            }
         },
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = OmsStyle.colors.page,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
     ) { inner ->
         Column(
@@ -233,20 +319,44 @@ internal fun SessionScreenImpl(
         ) {
             ConnectionBanner(connection, onRetry = actions::reconnectNow, onRescan = onRescan)
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                val panelMax = maxHeight * 0.62f
+                // The panel draws its own margins and nav-bar inset inside this cap.
+                val panelMax = maxHeight * 0.7f
+                // The transcript sits above the floating composer, which has no background of its own:
+                // the page color runs under both, and the transcript fades out at its bottom edge.
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
-                        Transcript(
-                            items = state.items,
-                            hasOlder = state.hasOlder,
-                            loadingOlder = state.loadingOlder,
-                            showWorking = showWorking,
-                            aborting = header?.isAborting == true,
-                            phase = phase,
-                            onLoadOlder = actions::loadOlder,
-                            modifier = Modifier.fillMaxSize(),
-                            onRewind = if (writable && controls.rewind) ({ confirmRewind = it }) else null,
-                        )
+                        CompositionLocalProvider(LocalAgentLinks provides agentLinks) {
+                            // Keyed so each chat keeps its own scroll position and follow state.
+                            key(focusId) {
+                                if (focusId == null) {
+                                    Transcript(
+                                        items = state.items,
+                                        hasOlder = state.hasOlder,
+                                        loadingOlder = state.loadingOlder,
+                                        showWorking = showWorking,
+                                        aborting = header?.isAborting == true,
+                                        phase = phase,
+                                        onLoadOlder = actions::loadOlder,
+                                        modifier = Modifier.fillMaxSize(),
+                                        onRewind = if (writable && controls.rewind) ({ confirmRewind = it }) else null,
+                                        isStreaming = isStreaming,
+                                    )
+                                } else {
+                                    Transcript(
+                                        items = agentTx?.items.orEmpty(),
+                                        hasOlder = false,
+                                        loadingOlder = false,
+                                        showWorking = agentWorking,
+                                        aborting = false,
+                                        phase = phase,
+                                        onLoadOlder = {},
+                                        modifier = Modifier.fillMaxSize(),
+                                        isStreaming = agentRunning,
+                                        empty = { AgentChatEmpty(focused?.displayName ?: "This agent", agentTx, focused?.hasSessionFile) },
+                                    )
+                                }
+                            }
+                        }
                         ToastHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
                     }
                     when {
@@ -262,9 +372,56 @@ internal fun SessionScreenImpl(
                             onWriteInstead = { composeForReq = firstRequest?.reqId },
                             modifier = Modifier.heightIn(max = panelMax),
                         )
+                        focusId != null -> {
+                            val agentId = focusId!!
+                            val name = focused?.displayName ?: "agent"
+                            Composer(
+                                value = draftValue,
+                                onValueChange = setDraftValue,
+                                phase = phase,
+                                canSend = writable && focused != null,
+                                isStreaming = agentRunning,
+                                isAborting = false,
+                                queuedCount = 0,
+                                pendingNotice = when {
+                                    firstRequest == null -> null
+                                    firstRequest.isApproval -> PendingNotice.ApprovalElsewhere
+                                    else -> PendingNotice.Question
+                                },
+                                onBackToRequest = { composeForReq = null },
+                                onSend = {
+                                    val text = draft.trim()
+                                    when {
+                                        text.isEmpty() -> Unit
+                                        isCommandDraft && controls.modelPicker && text in PickerCommands -> showAgentModels = true
+                                        isCommandDraft -> {
+                                            actions.runAgentCommand(agentId, text)
+                                            setDraft("")
+                                        }
+                                        else -> {
+                                            actions.agentCommand(agentId, AgentCommand.Chat, text)
+                                            setDraft("")
+                                        }
+                                    }
+                                },
+                                onStop = { actions.agentCommand(agentId, AgentCommand.Kill, null) },
+                                suggestions = suggestions,
+                                onPickSuggestion = { setDraft(it.insert) },
+                                commandsUnsupported = live && !controls.commands && draft.trimStart().startsWith("/"),
+                                isCommand = isCommandDraft,
+                                run = latestRun,
+                                onDismissRun = { latestRun?.let { actions.dismissCommandRun(it.id) } },
+                                onCancelRun = { latestRun?.let { actions.cancelCommandRun(it.id) } },
+                                modelLabel = focused?.progress?.model?.let(::shortModelName),
+                                onOpenModels = if (writable && controls.modelPicker && focused != null) ({ showAgentModels = true }) else null,
+                                targetName = name,
+                                targetRevives = focused?.status == "parked" || focused?.status == "aborted",
+                                onFocusChanged = { composerFocused = it },
+                            )
+                        }
                         else -> Composer(
                             value = draftValue,
-                            onValueChange = { draftValue = it },
+                            onValueChange = setDraftValue,
                             phase = phase,
                             canSend = writable,
                             isStreaming = isStreaming,
@@ -296,6 +453,9 @@ internal fun SessionScreenImpl(
                             run = latestRun,
                             onDismissRun = { latestRun?.let { actions.dismissCommandRun(it.id) } },
                             onCancelRun = { latestRun?.let { actions.cancelCommandRun(it.id) } },
+                            modelLabel = modelLabel,
+                            onOpenModels = if (writable && controls.modelPicker) ({ showModels = true }) else null,
+                            onFocusChanged = { composerFocused = it },
                         )
                     }
                 }
@@ -337,6 +497,28 @@ internal fun SessionScreenImpl(
         )
     }
 
+    val agentForModels = focused
+    if (showAgentModels && agentForModels != null) {
+        ModelSheet(
+            supported = controls.modelPicker,
+            commandsAvailable = controls.commands,
+            catalog = state.models,
+            loading = state.loadingModels,
+            currentModelName = agentForModels.progress?.model?.let(::shortModelName),
+            currentThinking = null,
+            onLoad = actions::loadModels,
+            onDismiss = { showAgentModels = false },
+            onPickModel = { model ->
+                showAgentModels = false
+                actions.runAgentCommand(agentForModels.id, "/switch ${model.selector ?: model.key}")
+            },
+            onPickThinking = { level -> actions.runAgentCommand(agentForModels.id, "/effort ${level.trim()}") },
+            onSearch = actions::searchModels,
+        )
+    } else if (showAgentModels) {
+        showAgentModels = false
+    }
+
     confirmRewind?.let { prompt ->
         RewindDialog(
             prompt = prompt,
@@ -352,9 +534,10 @@ internal fun SessionScreenImpl(
     if (showAgents) {
         AgentsSheet(
             agents = agents,
-            controlsEnabled = writable,
+            focusedId = focusId,
+            mainBusy = isStreaming,
             onDismiss = { showAgents = false },
-            onCommand = { id: String, command: AgentCommand, text: String? -> actions.agentCommand(id, command, text) },
+            onFocus = focusAgent,
         )
     }
 }
@@ -402,13 +585,14 @@ private fun SessionTopBar(
     connection: ConnectionStatus,
     readOnly: Boolean,
     runningSubagents: Int,
-    agentCount: Int,
+    subagents: Int,
     onBack: () -> Unit,
     onAgents: () -> Unit,
     onDisconnect: () -> Unit,
     onModels: (() -> Unit)?,
     onCommands: (() -> Unit)?,
 ) {
+    val colors = OmsStyle.colors
     TopAppBar(
         title = {
             Column {
@@ -418,6 +602,7 @@ private fun SessionTopBar(
                     Text(
                         text = header?.title ?: hostLabel,
                         style = MaterialTheme.typography.titleMedium,
+                        color = colors.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -426,6 +611,8 @@ private fun SessionTopBar(
                     header,
                     hostLabel,
                     connection.phase,
+                    // The model lives in the composer's chip; only a view-only link, which has no composer, shows it here.
+                    showModel = readOnly,
                     modifier = if (onModels != null && header != null) Modifier.clickable(onClick = onModels) else Modifier,
                 )
             }
@@ -437,17 +624,26 @@ private fun SessionTopBar(
         },
         actions = {
             if (readOnly) ReadOnlyBadge()
-            if (runningSubagents > 0) RunningAgentsChip(runningSubagents, onAgents)
+            AgentsPill(runningSubagents, subagents, onAgents)
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "More options")
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                val itemColors = MenuDefaults.itemColors(textColor = colors.text, leadingIconColor = colors.textMuted)
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = OmsShapes.md,
+                    containerColor = colors.elevated,
+                    tonalElevation = 0.dp,
+                    border = BorderStroke(1.dp, colors.hairline),
+                ) {
                     if (onModels != null) {
                         DropdownMenuItem(
                             text = { Text("Model & thinking") },
                             leadingIcon = { Icon(Icons.Outlined.Psychology, contentDescription = null) },
+                            colors = itemColors,
                             onClick = {
                                 menuOpen = false
                                 onModels()
@@ -458,6 +654,7 @@ private fun SessionTopBar(
                         DropdownMenuItem(
                             text = { Text("Commands") },
                             leadingIcon = { Text("/", style = OmsStyle.mono, fontWeight = FontWeight.Bold) },
+                            colors = itemColors,
                             onClick = {
                                 menuOpen = false
                                 onCommands()
@@ -465,8 +662,9 @@ private fun SessionTopBar(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text(if (agentCount > 0) "Agents ($agentCount)" else "Agents") },
+                        text = { Text(if (subagents > 0) "Agents ($subagents)" else "Agents") },
                         leadingIcon = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
+                        colors = itemColors,
                         onClick = {
                             menuOpen = false
                             onAgents()
@@ -475,6 +673,7 @@ private fun SessionTopBar(
                     DropdownMenuItem(
                         text = { Text("Disconnect") },
                         leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null) },
+                        colors = itemColors,
                         onClick = {
                             menuOpen = false
                             onDisconnect()
@@ -483,92 +682,90 @@ private fun SessionTopBar(
                 }
             }
         },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+        expandedHeight = 56.dp,
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = colors.page,
+            scrolledContainerColor = colors.page,
+            navigationIconContentColor = colors.text,
+            titleContentColor = colors.text,
+            actionIconContentColor = colors.text,
+        ),
     )
 }
 
+/** "collab-web · ◔ 42%": the working directory and the context meter (plus the model on view-only links). */
 @Composable
-private fun HeaderSubtitle(header: SessionHeaderInfo?, hostLabel: String, phase: Phase, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
+private fun HeaderSubtitle(
+    header: SessionHeaderInfo?,
+    hostLabel: String,
+    phase: Phase,
+    showModel: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = OmsStyle.colors
     Row(
-        modifier = modifier,
+        modifier = modifier.padding(start = 16.dp, top = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         val text = when {
             header == null -> if (phase == Phase.Connecting) "Connecting…" else hostLabel
             else -> listOfNotNull(
-                header.cwd?.takeIf { it.isNotBlank() }?.let { shortenPath(it, maxLen = 24) },
-                header.modelName ?: header.modelId,
+                // With the model alongside, keep only the last folder so the model still fits.
+                header.cwd?.takeIf { it.isNotBlank() }?.let { shortenPath(it, maxLen = if (showModel) 16 else 24) },
+                if (showModel) header.modelName ?: header.modelId else null,
+                if (showModel) header.thinkingLevel?.takeIf { it.isNotBlank() } else null,
             ).joinToString(" · ").ifEmpty { hostLabel }
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = scheme.onSurfaceVariant,
+            style = OmsStyle.caption,
+            color = colors.textFaint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        val level = header?.thinkingLevel
-        if (!level.isNullOrBlank()) ThinkingLevelChip(level)
         val percent = header?.contextPercent
-        if (percent != null) ContextMeter(percent)
-    }
-}
-
-@Composable
-private fun ThinkingLevelChip(level: String) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.semantics { contentDescription = "Thinking level $level" },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(11.dp))
-            Text(level, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        if (percent != null) {
+            Text("·", style = OmsStyle.caption, color = colors.textFaint)
+            ContextMeter(percent)
         }
     }
 }
 
 @Composable
 private fun ContextMeter(percent: Double) {
-    val scheme = MaterialTheme.colorScheme
+    val colors = OmsStyle.colors
     val color = when {
-        percent >= 90 -> scheme.error
-        percent >= 75 -> OmsStyle.status.warn
-        else -> scheme.primary
+        percent >= 90 -> colors.danger
+        percent >= 75 -> colors.warn
+        else -> colors.textMuted
     }
     val rounded = percent.roundToInt().coerceIn(0, 100)
     Row(
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Context $rounded percent used" },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         CircularProgressIndicator(
             progress = { (percent / 100.0).toFloat().coerceIn(0f, 1f) },
-            modifier = Modifier.size(11.dp),
+            modifier = Modifier.size(10.dp),
             color = color,
-            strokeWidth = 2.dp,
-            trackColor = scheme.surfaceContainerHighest,
+            strokeWidth = 1.75.dp,
+            trackColor = colors.divider,
             gapSize = 0.dp,
         )
-        Text("$rounded%", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+        Text("$rounded%", style = OmsStyle.caption, color = if (percent >= 75) color else colors.textFaint)
     }
 }
 
 @Composable
 private fun ConnectionDot(phase: Phase) {
-    val status = OmsStyle.status
+    val colors = OmsStyle.colors
     val color = when (phase) {
-        Phase.Live -> status.live
-        Phase.Connecting, Phase.Reconnecting -> status.warn
-        Phase.Ended, Phase.Failed -> MaterialTheme.colorScheme.error
+        Phase.Live -> colors.accent
+        Phase.Connecting, Phase.Reconnecting -> colors.warn
+        Phase.Ended, Phase.Failed -> colors.danger
     }
     val label = when (phase) {
         Phase.Live -> "Connected"
@@ -579,7 +776,7 @@ private fun ConnectionDot(phase: Phase) {
     }
     val dot = Modifier
         .semantics { contentDescription = label }
-        .size(9.dp)
+        .size(8.dp)
     if (phase == Phase.Connecting || phase == Phase.Reconnecting) {
         // Only animate while pulsing so a live session schedules no frames.
         val transition = rememberInfiniteTransition(label = "dot")
@@ -595,46 +792,224 @@ private fun ConnectionDot(phase: Phase) {
     }
 }
 
+/** An outlined eye pill; the footer card under the transcript spells out what view-only means. */
 @Composable
 private fun ReadOnlyBadge() {
+    val colors = OmsStyle.colors
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.padding(end = 4.dp),
+        color = Color.Transparent,
+        contentColor = colors.textMuted,
+        border = BorderStroke(1.dp, colors.hairline),
+        modifier = Modifier
+            .padding(end = 6.dp)
+            .semantics { contentDescription = "View only" },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(14.dp))
-            Text("View only", style = MaterialTheme.typography.labelMedium)
+        Box(Modifier.height(28.dp).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
         }
     }
 }
 
+/**
+ * The agents pill, always in the header: a live dot and the running count while subagents work,
+ * otherwise the total. Opens the agents hub.
+ */
 @Composable
-private fun RunningAgentsChip(count: Int, onClick: () -> Unit) {
+private fun AgentsPill(running: Int, total: Int, onClick: () -> Unit) {
+    val colors = OmsStyle.colors
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        color = Color.Transparent,
+        contentColor = colors.text,
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = Modifier
             .padding(end = 2.dp)
-            .semantics { contentDescription = "$count subagents running. Show agents" },
+            .semantics {
+                contentDescription = when {
+                    running > 0 -> "$running of $total subagents running. Show agents"
+                    else -> "Agents. Show agents"
+                }
+            },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.height(30.dp).padding(start = 10.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Outlined.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text("$count", style = MaterialTheme.typography.labelLarge)
+            if (running > 0) {
+                StatusDot(color = OmsStyle.status.live, pulsing = true)
+            } else {
+                Icon(Icons.Outlined.AccountTree, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textMuted)
+            }
+            Text(
+                if (running > 0) "$running" else if (total > 0) "$total" else "Agents",
+                style = OmsStyle.label,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
+
+/** The header of a subagent's chat: "Main / Name", what it is, and its controls. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AgentTopBar(
+    agentId: String,
+    agent: AgentInfo?,
+    connection: ConnectionStatus,
+    controlsEnabled: Boolean,
+    runningSubagents: Int,
+    subagents: Int,
+    onMain: () -> Unit,
+    onAgents: () -> Unit,
+    onCommand: (AgentCommand) -> Unit,
+    onAskAside: (() -> Unit)?,
+) {
+    val colors = OmsStyle.colors
+    val status = agent?.status
+    TopAppBar(
+        title = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(
+                        color = if (connection.phase == Phase.Live && status != null) agentStatusColor(status) else colors.textFaint,
+                        pulsing = status == "running",
+                    )
+                    Box(Modifier.width(8.dp))
+                    Text(
+                        "Main",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textFaint,
+                        maxLines = 1,
+                        modifier = Modifier.clickable(onClickLabel = "Back to Main", onClick = onMain),
+                    )
+                    Text(" / ", style = MaterialTheme.typography.titleMedium, color = colors.textDisabled)
+                    Text(
+                        agent?.displayName ?: agentId,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = agent?.let { a ->
+                        listOfNotNull(agentMeta(a).ifBlank { null }, a.progress?.model?.let(::shortModelName)).joinToString(" · ")
+                    } ?: "not in the agent list",
+                    style = OmsStyle.caption,
+                    color = colors.textFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 16.dp, top = 1.dp),
+                )
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onMain) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Main")
+            }
+        },
+        actions = {
+            AgentsPill(runningSubagents, subagents, onAgents)
+            Box {
+                var menuOpen by remember { mutableStateOf(false) }
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Agent options")
+                }
+                val itemColors = MenuDefaults.itemColors(textColor = colors.text, leadingIconColor = colors.textMuted)
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = OmsShapes.md,
+                    containerColor = colors.elevated,
+                    tonalElevation = 0.dp,
+                    border = BorderStroke(1.dp, colors.hairline),
+                ) {
+                    if (onAskAside != null) {
+                        DropdownMenuItem(
+                            text = { Text("Ask on the side (/btw)") },
+                            leadingIcon = { Text("/", style = OmsStyle.mono, fontWeight = FontWeight.Bold) },
+                            colors = itemColors,
+                            onClick = {
+                                menuOpen = false
+                                onAskAside()
+                            },
+                        )
+                    }
+                    if (status == "running" || status == "idle") {
+                        DropdownMenuItem(
+                            text = { Text("Stop this agent") },
+                            leadingIcon = { Icon(Icons.Outlined.StopCircle, contentDescription = null) },
+                            enabled = controlsEnabled,
+                            colors = MenuDefaults.itemColors(textColor = colors.danger, leadingIconColor = colors.danger),
+                            onClick = {
+                                menuOpen = false
+                                onCommand(AgentCommand.Kill)
+                            },
+                        )
+                    }
+                    if (status == "parked" || status == "aborted") {
+                        DropdownMenuItem(
+                            text = { Text("Revive") },
+                            leadingIcon = { Icon(Icons.Outlined.Replay, contentDescription = null) },
+                            enabled = controlsEnabled,
+                            colors = itemColors,
+                            onClick = {
+                                menuOpen = false
+                                onCommand(AgentCommand.Revive)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Back to Main") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) },
+                        colors = itemColors,
+                        onClick = {
+                            menuOpen = false
+                            onMain()
+                        },
+                    )
+                }
+            }
+        },
+        expandedHeight = 56.dp,
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = colors.page,
+            scrolledContainerColor = colors.page,
+            navigationIconContentColor = colors.text,
+            titleContentColor = colors.text,
+            actionIconContentColor = colors.text,
+        ),
+    )
+}
+
+/** A subagent's chat before it has lines: loading, unreadable, or not started. */
+@Composable
+private fun AgentChatEmpty(name: String, transcript: AgentTranscript?, hasSessionFile: Boolean?) {
+    val colors = OmsStyle.colors
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            hasSessionFile != false && (transcript == null || (transcript.loading && transcript.error == null)) -> {
+                CircularProgressIndicator(Modifier.size(20.dp), color = colors.textMuted, strokeWidth = 2.dp)
+                Text("Reading $name's chat…", style = OmsStyle.bodySmall, color = colors.textMuted)
+            }
+            hasSessionFile == false -> {
+                Text("$name has no transcript yet", style = OmsStyle.label, fontWeight = FontWeight.SemiBold, color = colors.text)
+                Text("It shows up once the agent starts writing.", style = OmsStyle.caption, color = colors.textMuted)
+            }
+            transcript?.error != null -> {
+                Text("Can't read $name's chat", style = OmsStyle.label, fontWeight = FontWeight.SemiBold, color = colors.text)
+                Text(transcript.error.orEmpty(), style = OmsStyle.caption, color = colors.textMuted)
+            }
+            else -> Text("No messages yet", style = OmsStyle.bodySmall, color = colors.textMuted)
+        }
+    }
+}
+
+/** "anthropic/claude-sonnet-4-5" → "claude-sonnet-4-5". */
+private fun shortModelName(model: String): String = model.substringAfterLast('/')
 
 // ---------------------------------------------------------------------------------------------
 // Connection banner
@@ -653,82 +1028,114 @@ private fun rememberSecondsUntil(targetMs: Long?): Long? {
     return targetMs?.let { ((it - now).coerceAtLeast(0) + 999) / 1000 }
 }
 
+/** A floating rounded card under the top bar: warn while reconnecting, danger once the room is gone. */
+@Composable
+private fun BannerCard(container: Color, content: Color, body: @Composable () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+        shape = OmsShapes.md,
+        color = container,
+        contentColor = content,
+        content = body,
+    )
+}
+
 @Composable
 private fun ConnectionBanner(connection: ConnectionStatus, onRetry: () -> Unit, onRescan: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val status = OmsStyle.status
+    val colors = OmsStyle.colors
     Box(Modifier.fillMaxWidth().animateContentSize()) {
         when (connection.phase) {
             Phase.Live -> Unit
-            Phase.Connecting -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Phase.Connecting -> LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = colors.textMuted,
+                trackColor = colors.divider,
+                gapSize = 0.dp,
+            )
             Phase.Reconnecting -> {
                 val seconds = rememberSecondsUntil(connection.nextRetryAtMs)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = status.warnContainer,
-                    contentColor = status.onWarnContainer,
-                ) {
+                BannerCard(colors.warnSoft, colors.onWarnSoft) {
                     Row(
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        SpinningSyncIcon(colors.warn)
                         Text(
                             text = buildString {
                                 append("Reconnecting")
                                 if (seconds != null && seconds > 0) append(" in ${seconds}s") else append("…")
                                 if (connection.attempt > 0) append(" · attempt ${connection.attempt}")
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = OmsStyle.label,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
                             onClick = onRetry,
-                            colors = ButtonDefaults.textButtonColors(contentColor = status.onWarnContainer),
-                        ) { Text("Retry now") }
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.onWarnSoft),
+                        ) { Text("Retry now", style = OmsStyle.label, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
-            Phase.Ended, Phase.Failed -> Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = scheme.errorContainer,
-                contentColor = scheme.onErrorContainer,
-            ) {
+            Phase.Ended, Phase.Failed -> BannerCard(colors.dangerSoft, colors.onDangerSoft) {
                 Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(
                         imageVector = if (connection.phase == Phase.Ended) Icons.Outlined.LinkOff else Icons.Outlined.ErrorOutline,
                         contentDescription = null,
+                        tint = colors.danger,
+                        modifier = Modifier.size(20.dp),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = if (connection.phase == Phase.Ended) "Session ended" else "Connection failed",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = OmsStyle.label,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         val message = connection.message
                         if (!message.isNullOrBlank()) {
-                            Text(message, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(message, style = OmsStyle.caption, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Button(
                         onClick = onRescan,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.error,
-                            contentColor = scheme.onError,
-                        ),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.text, contentColor = colors.onText),
+                        contentPadding = PaddingValues(start = 12.dp, end = 14.dp),
+                        modifier = Modifier.height(36.dp),
                     ) {
-                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                         Box(Modifier.width(6.dp))
-                        Text("Scan new link")
+                        Text("Scan new link", style = OmsStyle.label, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
     }
+}
+
+/** The reconnect icon turns while the banner is up (draw-phase rotation, no recomposition per frame). */
+@Composable
+private fun SpinningSyncIcon(tint: Color) {
+    val transition = rememberInfiniteTransition(label = "sync")
+    val turn = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -360f,
+        animationSpec = infiniteRepeatable(tween(1_600, easing = LinearEasing)),
+        label = "sync-turn",
+    )
+    Icon(
+        Icons.Outlined.Sync,
+        contentDescription = null,
+        tint = tint,
+        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn.value },
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -757,27 +1164,28 @@ private fun ToastEffect(toasts: List<Toast>, host: SnackbarHostState, actions: R
     }
 }
 
+/** Toasts float just above the composer, inset like it. */
 @Composable
 private fun ToastHost(host: SnackbarHostState, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val status = OmsStyle.status
+    val colors = OmsStyle.colors
     SnackbarHost(host, modifier) { data ->
         val level = (data.visuals as? ToastVisuals)?.level ?: ToastLevel.Info
         val container = when (level) {
-            ToastLevel.Error -> scheme.errorContainer
-            ToastLevel.Warning -> status.warnContainer
-            ToastLevel.Info -> scheme.inverseSurface
+            ToastLevel.Error -> colors.dangerSoft
+            ToastLevel.Warning -> colors.warnSoft
+            ToastLevel.Info -> colors.toast
         }
         val content = when (level) {
-            ToastLevel.Error -> scheme.onErrorContainer
-            ToastLevel.Warning -> status.onWarnContainer
-            ToastLevel.Info -> scheme.inverseOnSurface
+            ToastLevel.Error -> colors.onDangerSoft
+            ToastLevel.Warning -> colors.onWarnSoft
+            ToastLevel.Info -> colors.onToast
         }
         Snackbar(
             snackbarData = data,
+            shape = OmsShapes.md,
             containerColor = container,
             contentColor = content,
-            dismissActionContentColor = content,
+            dismissActionContentColor = content.copy(alpha = 0.7f),
         )
     }
 }

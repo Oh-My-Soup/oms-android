@@ -225,6 +225,6 @@ private fun EditorPanelPreview() {
 @Composable
 private fun AgentsSheetPreview() {
     PanelFrame {
-        AgentsList(demoUiState().agents, controlsEnabled = true, onCommand = { _, _, _ -> })
+        AgentsList(demoUiState().agents, focusedId = null, mainBusy = true, onFocus = {})
     }
 }

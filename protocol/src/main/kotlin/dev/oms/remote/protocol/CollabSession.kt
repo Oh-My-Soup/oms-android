@@ -139,6 +139,10 @@ internal class CollabSession(
 
     override fun runCommand(text: String) = post { runCommand(text) }
 
+    override fun runAgentCommand(agentId: String, text: String) = post { runAgentCommand(agentId, text) }
+
+    override fun watchAgent(agentId: String?) = post { watchAgent(agentId) }
+
     override fun cancelCommandRun(id: Long) = post { cancelCommandRun(id) }
 
     override fun complete(text: String) = post { complete(text) }

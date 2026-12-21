@@ -1,8 +1,12 @@
 package dev.oms.remote.ui
 
+import androidx.compose.runtime.mutableStateOf
+import dev.oms.remote.protocol.api.AgentCommand
 import dev.oms.remote.protocol.api.AgentInfo
 import dev.oms.remote.protocol.api.AgentProgressInfo
+import dev.oms.remote.protocol.api.AgentTranscript
 import dev.oms.remote.protocol.api.AssistantBlock
+import dev.oms.remote.protocol.api.RemoteActions
 import dev.oms.remote.protocol.api.ConnectionStatus
 import dev.oms.remote.protocol.api.MarkerKind
 import dev.oms.remote.protocol.api.Participant
@@ -201,6 +205,16 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
         imageCount = 1,
     )
 
+    val task = ToolCallView(
+        toolCallId = DemoTaskCallId,
+        name = "task",
+        intent = "Map the timeouts and run the suite in parallel",
+        summary = "explore-relay, test-runner",
+        argsJson = "{\n  \"tasks\": [\"explore-relay\", \"test-runner\"]\n}",
+        status = ToolStatus.Running,
+        output = null,
+    )
+
     val items = listOf(
         TranscriptItem.Marker("m-model", MarkerKind.ModelChange, "model → anthropic/claude-opus-4-5"),
         TranscriptItem.Tool("t-orphan", orphan),
@@ -216,6 +230,7 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
                         "and compare with how often guests ping.",
                 ),
                 AssistantBlock.Text("Thirty seconds sounds like an idle timeout. Let me check the relay."),
+                AssistantBlock.Tool(task),
                 AssistantBlock.Tool(read),
                 AssistantBlock.Tool(grep),
                 AssistantBlock.Tool(screenshot),
@@ -305,6 +320,9 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
                 cost = 0.21,
                 durationMs = 95_000,
                 recentOutput = listOf("src/client.ts:61: pingEvery: PING_INTERVAL_MS,", "src/backoff.ts:12: maxDelayMs: 5_000"),
+                model = "anthropic/claude-sonnet-4-5",
+                agentType = "scout",
+                parentToolCallId = DemoTaskCallId,
             ),
         ),
         AgentInfo(
@@ -324,6 +342,9 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
                 tokens = 12_900,
                 cost = 0.04,
                 durationMs = 41_000,
+                model = "anthropic/claude-haiku-4-5",
+                agentType = "task",
+                parentToolCallId = DemoTaskCallId,
             ),
         ),
     )
@@ -340,4 +361,137 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
         agents = agents,
         toasts = listOf(Toast(id = 1, level = ToastLevel.Info, text = "retry 1/3: overloaded_error", atMs = nowMs)),
     )
+}
+
+private const val DemoTaskCallId = "call_task_1"
+
+/** What each demo subagent has said so far. */
+internal fun sampleAgentTranscript(agentId: String): List<TranscriptItem> = when (agentId) {
+    "sub-explore" -> listOf(
+        TranscriptItem.User("x-u1", "Map every place that sets a WebSocket timeout or ping interval in packages/collab-web."),
+        TranscriptItem.Assistant(
+            "x-a1",
+            listOf(
+                AssistantBlock.Text("Starting with the relay script, then the client."),
+                AssistantBlock.Tool(
+                    ToolCallView(
+                        toolCallId = "x-grep-1",
+                        name = "grep",
+                        intent = "Find idle timeouts",
+                        summary = "idleTimeout",
+                        argsJson = "{\n  \"pattern\": \"idleTimeout\"\n}",
+                        status = ToolStatus.Done,
+                        output = "scripts/local-relay.ts:9:  idleTimeout: 30,",
+                    ),
+                ),
+                AssistantBlock.Text("The relay drops sockets after **30 s** of silence, and the client pings every 45 s."),
+            ),
+        ),
+        TranscriptItem.Assistant(
+            "x-a2",
+            listOf(
+                AssistantBlock.Tool(
+                    ToolCallView(
+                        toolCallId = "x-grep-2",
+                        name = "grep",
+                        intent = "Search client reconnect code",
+                        summary = "reconnect|backoff",
+                        argsJson = "{\n  \"pattern\": \"reconnect|backoff\"\n}",
+                        status = ToolStatus.Running,
+                        output = null,
+                    ),
+                ),
+            ),
+            streaming = true,
+        ),
+    )
+    "sub-tests" -> listOf(
+        TranscriptItem.User("t-u1", "Run the collab-web suite and summarize failures."),
+        TranscriptItem.Assistant(
+            "t-a1",
+            listOf(
+                AssistantBlock.Tool(
+                    ToolCallView(
+                        toolCallId = "t-bash-1",
+                        name = "bash",
+                        intent = "Run the suite",
+                        summary = "bun test packages/collab-web",
+                        argsJson = "{\n  \"command\": \"bun test packages/collab-web\"\n}",
+                        status = ToolStatus.Done,
+                        output = "41 pass\n1 fail\n  relay > keeps idle guests connected",
+                    ),
+                ),
+                AssistantBlock.Text("1 of 42 tests fails: `relay > keeps idle guests connected` still waits 45 s for a ping."),
+            ),
+        ),
+    )
+    else -> emptyList()
+}
+
+/**
+ * The in-app demo: [buildDemoUiState] with actions answered on the phone, so sending, steering,
+ * stopping, approvals and subagent chats can be tried without a computer.
+ */
+internal class DemoSession : RemoteActions {
+    val state = mutableStateOf(buildDemoUiState())
+    private var seq = 0
+
+    private fun update(change: (SessionUiState) -> SessionUiState) {
+        state.value = change(state.value)
+    }
+
+    private fun toast(text: String) = update {
+        it.copy(toasts = it.toasts + Toast(1000L + seq++, ToastLevel.Info, text, System.currentTimeMillis()))
+    }
+
+    override fun sendPrompt(text: String) = update { st ->
+        // Like the host: a prompt sent while an approval waits denies that approval.
+        val first = st.pending.firstOrNull()
+        st.copy(
+            items = st.items + TranscriptItem.User("demo-u${seq++}", text, from = "This phone"),
+            pending = if (first != null && first.isApproval) st.pending.drop(1) else st.pending,
+        )
+    }
+
+    override fun abort() = update { st ->
+        st.copy(
+            header = st.header?.copy(isStreaming = false),
+            items = st.items.map { if (it is TranscriptItem.Assistant && it.streaming) it.copy(streaming = false) else it },
+        )
+    }
+
+    override fun respond(reqId: Long, value: String?) = update { st ->
+        st.copy(pending = st.pending.filterNot { it.reqId == reqId })
+    }
+
+    override fun agentCommand(agentId: String, command: AgentCommand, text: String?) = update { st ->
+        val status = when (command) {
+            AgentCommand.Kill -> "aborted"
+            AgentCommand.Revive, AgentCommand.Chat -> "running"
+        }
+        val agents = st.agents.map { if (it.id == agentId) it.copy(status = status) else it }
+        val tx = st.agentTranscript
+        val chat = if (command == AgentCommand.Chat && text != null && tx?.agentId == agentId) {
+            tx.copy(items = tx.items + TranscriptItem.User("demo-a${seq++}", text, from = "This phone"))
+        } else if (command == AgentCommand.Kill && tx?.agentId == agentId) {
+            tx.copy(items = tx.items.map { if (it is TranscriptItem.Assistant && it.streaming) it.copy(streaming = false) else it })
+        } else {
+            tx
+        }
+        st.copy(agents = agents, agentTranscript = chat)
+    }
+
+    override fun watchAgent(agentId: String?) = update { st ->
+        st.copy(agentTranscript = agentId?.let { AgentTranscript(it, sampleAgentTranscript(it), loading = false) })
+    }
+
+    override fun runAgentCommand(agentId: String, text: String) = toast("The demo has no computer to answer $text")
+
+    override fun runCommand(text: String) = toast("The demo has no computer to run $text")
+
+    override fun loadOlder() = Unit
+
+    override fun dismissToast(id: Long) = update { st -> st.copy(toasts = st.toasts.filterNot { it.id == id }) }
+
+    override fun reconnectNow() = Unit
 }

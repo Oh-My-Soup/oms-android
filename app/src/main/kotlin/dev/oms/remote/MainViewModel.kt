@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
  * death, so a restarted app always lands on Home (v1 does not auto-reconnect).
  */
 class MainViewModel : ViewModel() {
-    enum class Screen { Home, Session, Demo }
+    enum class Screen { Home, Session, Demo, Settings }
 
     sealed interface Event {
         /** A connect succeeded; the activity may ask for the notification permission. */
@@ -82,6 +82,10 @@ class MainViewModel : ViewModel() {
 
     fun openDemo() {
         _screen.value = Screen.Demo
+    }
+
+    fun openSettings() {
+        _screen.value = Screen.Settings
     }
 
     fun goHome() {
