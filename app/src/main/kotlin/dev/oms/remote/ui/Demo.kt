@@ -236,7 +236,7 @@ internal fun buildDemoUiState(nowMs: Long = System.currentTimeMillis()): Session
     )
 
     val items = listOf(
-        TranscriptItem.Marker("m-model", MarkerKind.ModelChange, "model → anthropic/claude-opus-4-5"),
+        TranscriptItem.Marker("m-model", MarkerKind.ModelChange, "model → Opus 4.5"),
         TranscriptItem.Tool("t-orphan", orphan),
         TranscriptItem.User(
             key = "u1",

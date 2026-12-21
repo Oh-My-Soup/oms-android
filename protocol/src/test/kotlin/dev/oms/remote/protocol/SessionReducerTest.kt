@@ -127,7 +127,7 @@ class SessionReducerTest {
         assertEquals("match\n…[3 items elided for collab session]", orphan.output)
 
         assertEquals(TranscriptItem.Marker("e6", MarkerKind.Compaction, "context compacted · 12.3k tokens"), ui.items[4])
-        assertEquals(TranscriptItem.Marker("e7", MarkerKind.ModelChange, "model → anthropic/claude-x"), ui.items[5])
+        assertEquals(TranscriptItem.Marker("e7", MarkerKind.ModelChange, "model → claude-x"), ui.items[5])
         assertEquals(TranscriptItem.Marker("e8", MarkerKind.ThinkingChange, "thinking → off"), ui.items[6])
         assertEquals(TranscriptItem.Custom("e10", "note", "hi", label = "Note", summary = "hi"), ui.items[7])
     }
@@ -877,7 +877,7 @@ class SessionReducerTest {
         assertFalse(read.loading)
         assertNull(read.error)
         assertEquals(listOf("a0", "a1", "a2", "a4"), read.items.map { it.key })
-        assertEquals(TranscriptItem.Marker("a0", MarkerKind.ModelChange, "model → anthropic/claude-x"), read.items[0])
+        assertEquals(TranscriptItem.Marker("a0", MarkerKind.ModelChange, "model → claude-x"), read.items[0])
         assertEquals(TranscriptItem.User("a1", "Complete the assignment"), read.items[1])
         val turn = assertIs<TranscriptItem.Assistant>(read.items[2])
         assertEquals(AssistantBlock.Text("Looking"), turn.blocks[0])

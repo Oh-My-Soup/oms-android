@@ -3,6 +3,7 @@ package dev.oms.remote.protocol
 import dev.oms.remote.protocol.api.AssistantBlock
 import dev.oms.remote.protocol.api.HostText
 import dev.oms.remote.protocol.api.MarkerKind
+import dev.oms.remote.protocol.api.ModelName
 import dev.oms.remote.protocol.api.TranscriptItem
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -105,7 +106,7 @@ internal class TranscriptBuilder {
             "context compacted · ${formatTokens(entry.long("tokensBefore"))} tokens",
         )
         "branch_summary" -> TranscriptItem.Marker(key, MarkerKind.BranchSummary, "branch summary")
-        "model_change" -> TranscriptItem.Marker(key, MarkerKind.ModelChange, "model → ${entry.str("model").orEmpty()}")
+        "model_change" -> TranscriptItem.Marker(key, MarkerKind.ModelChange, "model → ${ModelName.short(entry.str("model")).orEmpty()}")
         "thinking_level_change" -> TranscriptItem.Marker(
             key,
             MarkerKind.ThinkingChange,

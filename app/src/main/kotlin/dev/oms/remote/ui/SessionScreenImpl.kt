@@ -95,6 +95,7 @@ import dev.oms.remote.protocol.api.AgentCommand
 import dev.oms.remote.protocol.api.AgentInfo
 import dev.oms.remote.protocol.api.AgentTranscript
 import dev.oms.remote.protocol.api.ConnectionStatus
+import dev.oms.remote.protocol.api.ModelName
 import dev.oms.remote.protocol.api.PendingRequest
 import dev.oms.remote.protocol.api.Phase
 import dev.oms.remote.protocol.api.RemoteActions
@@ -271,7 +272,7 @@ internal fun SessionScreenImpl(
     val agentWorking = agentRunning && !(agentLast is TranscriptItem.Assistant && agentLast.streaming)
     // The composer's model chip: "Claude Opus 4.5 · high".
     val modelLabel = header?.let { h ->
-        (h.modelName ?: h.modelId)?.let { name ->
+        ModelName.short(h.modelName ?: h.modelId)?.let { name ->
             listOfNotNull(name, h.thinkingLevel?.takeIf { it.isNotBlank() }).joinToString(" · ")
         }
     }
@@ -713,7 +714,7 @@ private fun HeaderSubtitle(
             else -> listOfNotNull(
                 // With the model alongside, keep only the last folder so the model still fits.
                 header.cwd?.takeIf { it.isNotBlank() }?.let { shortenPath(it, maxLen = if (showModel) 16 else 24) },
-                if (showModel) header.modelName ?: header.modelId else null,
+                if (showModel) ModelName.short(header.modelName ?: header.modelId) else null,
                 if (showModel) header.thinkingLevel?.takeIf { it.isNotBlank() } else null,
             ).joinToString(" · ").ifEmpty { hostLabel }
         }
@@ -1009,7 +1010,7 @@ private fun AgentChatEmpty(name: String, transcript: AgentTranscript?, hasSessio
 }
 
 /** "anthropic/claude-sonnet-4-5" → "claude-sonnet-4-5". */
-private fun shortModelName(model: String): String = model.substringAfterLast('/')
+private fun shortModelName(model: String): String = ModelName.short(model) ?: model
 
 // ---------------------------------------------------------------------------------------------
 // Connection banner
